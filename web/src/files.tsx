@@ -1,0 +1,149 @@
+import { Button, LinkButton } from '@cloudflare/kumo/components/button'
+import { lazy, Suspense, useState } from 'react'
+import { Braces, Copy, Download, File, FileCode2, FileText, Table2 } from 'lucide-react'
+import { rawUrl } from './api'
+import { CodeBlock } from './code-block'
+import { usePreferences } from './preferences'
+import { copyText, downloadFile, ErrorNote, Loading, Notice } from './ui'
+
+const Markdown = lazy(() => import('./markdown'))
+
+const languageNames: Record<string, { name: string; syntax: string; color: string }> = {
+  rs: { name: 'Rust', syntax: 'rust', color: 'rust' },
+  go: { name: 'Go', syntax: 'go', color: 'go' },
+  ts: { name: 'TypeScript', syntax: 'typescript', color: 'typescript' },
+  js: { name: 'JavaScript', syntax: 'javascript', color: 'javascript' },
+  py: { name: 'Python', syntax: 'python', color: 'python' },
+  sh: { name: 'Shell', syntax: 'shellscript', color: 'shell' },
+  zsh: { name: 'Shell', syntax: 'shellscript', color: 'shell' },
+  bash: { name: 'Shell', syntax: 'shellscript', color: 'shell' },
+  css: { name: 'CSS', syntax: 'css', color: 'css' },
+  html: { name: 'HTML', syntax: 'html', color: 'markup' },
+  xml: { name: 'XML', syntax: 'xml', color: 'markup' },
+  json: { name: 'JSON', syntax: 'json', color: 'config' },
+  md: { name: 'Markdown', syntax: 'markdown', color: 'markdown' },
+  markdown: { name: 'Markdown', syntax: 'markdown', color: 'markdown' },
+  yaml: { name: 'YAML', syntax: 'yaml', color: 'config' },
+  yml: { name: 'YAML', syntax: 'yaml', color: 'config' },
+  toml: { name: 'TOML', syntax: 'toml', color: 'config' },
+  sql: { name: 'SQL', syntax: 'sql', color: 'config' },
+  csv: { name: 'CSV', syntax: '', color: 'data' },
+  tsv: { name: 'TSV', syntax: '', color: 'data' },
+  dockerfile: { name: 'Dockerfile', syntax: 'dockerfile', color: 'go' },
+  diff: { name: 'Diff', syntax: 'diff', color: 'data' },
+}
+languageNames.tsx = { ...languageNames.ts, syntax: 'tsx' }
+languageNames.jsx = { ...languageNames.js, syntax: 'jsx' }
+
+export function filenameLanguage(filename: string | null | undefined) {
+  const name = filename?.toLowerCase().split('/').at(-1)
+  if (!name) return undefined
+  return languageNames[name.split('.').at(-1) ?? '']
+}
+
+function parseRows(source: string, separator: string) {
+  const rows: string[][] = []
+  let row: string[] = []
+  let value = ''
+  let open = false
+  for (let position = 0; position < source.length; position += 1) {
+    const char = source[position]
+    if (char === '"' && (open || value === '')) {
+      if (open && source[position + 1] === '"') {
+        value += '"'
+        position += 1
+      } else open = !open
+    } else if (!open && (char === separator || char === '\n' || char === '\r')) {
+      row.push(value)
+      value = ''
+      if (char === separator) continue
+      rows.push(row)
+      if (rows.length >= 1000) break
+      row = []
+      if (char === '\r' && source[position + 1] === '\n') position += 1
+    } else value += char
+  }
+  if ((row.length || value) && rows.length < 1000) rows.push([...row, value])
+  return rows
+}
+
+function FileCode({ content, filename }: { content: string; filename: string }) {
+  const { prefs, t } = usePreferences()
+  if (!content) return <p className="file-empty">{t('emptyFile')}</p>
+  const syntax = filenameLanguage(filename)?.syntax
+  const lines = (content.endsWith('\n') ? content.slice(0, -1) : content).split('\n')
+  return <div className="code-scroll" role="group" tabIndex={0} aria-label={filename} style={{ tabSize: prefs.indent === '2' ? 2 : 4 }}>
+    {prefs.lineNumbers && <div className="line-numbers" aria-hidden="true">{lines.map((_, index) => <span key={index}>{index + 1}</span>)}</div>}
+    <CodeBlock className="code-content" code={content} language={syntax} />
+  </div>
+}
+
+export function FilePreview({ filename, content }: { filename: string; content: string }) {
+  const language = filenameLanguage(filename)?.name
+  const { t } = usePreferences()
+  if (!content) return <p className="file-empty">{t('emptyFile')}</p>
+  if (language === 'Markdown') return <Suspense fallback={<Loading />}><Markdown content={content} /></Suspense>
+  const [header, ...rows] = parseRows(content, language === 'CSV' ? ',' : '\t')
+  if (!header) return <p className="file-empty">{t('emptyFile')}</p>
+  return <div className="table-scroll" role="group" tabIndex={0} aria-label={filename}>
+    <table className="data-table">
+      <thead><tr>{header.map((value, index) => <th key={index} scope="col">{value}</th>)}</tr></thead>
+      <tbody>{rows.map((row, index) => <tr key={index}>{row.map((value, cell) => <td key={cell}>{value}</td>)}</tr>)}</tbody>
+    </table>
+  </div>
+}
+
+export function FilePanel({ id, filename, content, revision, embedded }: { id: string; filename: string; content: string; revision?: string; embedded?: boolean }) {
+  const { t } = usePreferences()
+  const [preview, setPreview] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [error, setError] = useState<unknown>()
+  const language = filenameLanguage(filename)
+  const csv = language?.name === 'CSV' || language?.name === 'TSV'
+  const markdownFile = language?.name === 'Markdown'
+  const Icon = csv ? Table2 : markdownFile ? FileText : FileCode2
+
+  async function copy() {
+    setError(undefined)
+    try {
+      await copyText(content)
+      setCopied(true)
+    } catch (failure) {
+      setError(failure)
+    }
+  }
+
+  return <section className="file-panel" aria-label={filename}>
+    <div className="file-bar">
+      <h3><Icon size={17} aria-hidden="true" /><span>{filename}</span></h3>
+      <div className="file-actions">
+        {(csv || markdownFile) && <Button variant="ghost" size="sm" className="button subtle small" type="button" aria-pressed={preview} onClick={() => setPreview(value => !value)}><Braces size={15} aria-hidden="true" />{t(preview ? 'code' : 'preview')}</Button>}
+        <LinkButton size="sm" className="button small" href={rawUrl(id, filename, revision)} external>{t('raw')}</LinkButton>
+        {!embedded && <Button variant="ghost" shape="square" size="sm" className="icon-button small download-file" type="button" aria-label={t('downloadFile')} title={t('downloadFile')} onClick={() => {
+          const url = rawUrl(id, filename, revision)
+          void downloadFile(url, filename.split('/').at(-1) || filename).catch(setError)
+        }}><Download size={15} aria-hidden="true" /></Button>}
+        {!embedded && <Button variant="ghost" shape="square" size="sm" className="icon-button small" type="button" aria-label={t('copy')} title={t('copy')} onClick={() => void copy()}><Copy size={15} aria-hidden="true" /></Button>}
+      </div>
+    </div>
+    {copied && <Notice close={() => setCopied(false)}>{t('copied')}</Notice>}
+    {error != null && <ErrorNote error={error} />}
+    {preview ? <FilePreview filename={filename} content={content} /> : <FileCode filename={filename} content={content} />}
+  </section>
+}
+
+export function BinaryPanel({ id, filename, revision, embedded }: { id: string; filename: string; revision?: string; embedded?: boolean }) {
+  const { t } = usePreferences()
+  const [error, setError] = useState<unknown>()
+  const url = rawUrl(id, filename, revision)
+  return <section className="file-panel" aria-label={filename}>
+    <div className="file-bar">
+      <h3><File size={17} aria-hidden="true" /><span>{filename}</span></h3>
+      {embedded
+        ? <LinkButton size="sm" className="button small" href={url} external>{t('downloadFile')}</LinkButton>
+        : <Button size="sm" className="button small" type="button" onClick={() => void downloadFile(url, filename.split('/').at(-1) || filename).catch(setError)}><Download size={15} aria-hidden="true" />{t('downloadFile')}</Button>}
+    </div>
+    {error != null && <ErrorNote error={error} />}
+    <p className="file-empty">{t('binaryFile')}</p>
+  </section>
+}

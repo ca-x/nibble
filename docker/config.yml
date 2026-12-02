@@ -1,0 +1,11 @@
+# Mount a custom YAML file at /config.yml to change instance settings.
+# NIBBLE_* and the corresponding OG_* environment variables override YAML.
+# For port changes supplied here or through Docker secrets, also set
+# NIBBLE_HEALTHCHECK_URL as a container environment variable.
+# http.port: 6157
+# http.git-enabled: true
+# ssh.git-enabled: builtin
+# ssh.port: 2222
+# db-uri: nibble.db
+# github.device-client-id:
+{}

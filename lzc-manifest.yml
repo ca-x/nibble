@@ -1,0 +1,87 @@
+application:
+  subdomain: nibble
+  background_task: true
+  upstreams:
+    - location: /
+      backend: http://nibble:6157/
+  injects:
+    - id: nibble-gateway-identity
+      on: request
+      auth_required: false
+      when: ["/*"]
+      do: |
+        ctx.headers.del("X-Nibble-LazyCat-Token");
+        ctx.headers.del("X-Nibble-LazyCat-Uid");
+        const domain = "{{ .S.AppDomain }}";
+        const requestHost = String(ctx.request.host || "").toLowerCase().split(":")[0];
+        if (ctx.safe_uid && requestHost === domain.toLowerCase()) {
+          ctx.headers.set("X-Nibble-LazyCat-Token", "{{ printf "%x" (stable_secret "nibble-gateway") }}");
+          ctx.headers.set("X-Nibble-LazyCat-Uid", ctx.safe_uid);
+        }
+    - id: nibble-file-picker
+      on: browser
+      when: ["/*"]
+      do:
+        - src: file:///lzcapp/pkg/content/lazycat-injects/lzc-file-chooser-inject.js
+          params:
+            fileBridgeRoot: /__lazycat_file_bridge
+    - id: nibble-file-bridge
+      on: request
+      when: ["/__lazycat_file_bridge/*"]
+      do: |
+        const prefix = "/__lazycat_file_bridge/";
+        const path = ctx.request.path;
+        const domain = "{{ .S.AppDomain }}";
+        const box = /^nibble\.([a-z0-9-]+\.heiyu\.space)$/i.exec(domain);
+        const requestHost = String(ctx.request.host || "").toLowerCase().split(":")[0];
+        const origin = ctx.headers.get("Origin");
+        const site = ctx.headers.get("Sec-Fetch-Site");
+        if (!ctx.safe_uid || !box || requestHost !== domain.toLowerCase() ||
+            (site !== "same-origin" && origin !== "https://" + domain)) {
+          ctx.response.send(403, "Open the file picker from Nibble.");
+          return;
+        }
+        if (!["GET", "HEAD", "PUT"].includes(ctx.request.method)) {
+          ctx.response.send(405, "Unsupported file operation.");
+          return;
+        }
+        const invalidSegment = segment => {
+          for (let depth = 0; depth < 4; depth++) {
+            const decoded = segment.replace(/%(25|2e|2f|5c|00)/gi,
+              (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+            if (decoded === segment) return segment === "." || segment === ".." || /[\/\\\0]/.test(segment);
+            segment = decoded;
+          }
+          return true;
+        };
+        if (!path.startsWith(prefix) || path.slice(prefix.length).split("/").some(invalidSegment)) {
+          ctx.response.send(400, "Invalid file path.");
+          return;
+        }
+        const cookies = String(ctx.headers.get("Cookie") || "").split(";")
+          .map(part => part.trim()).filter(part => part && !part.startsWith("nibble_session="));
+        ctx.headers.del("Cookie");
+        if (cookies.length) ctx.headers.set("Cookie", cookies.join("; "));
+        ctx.headers.del("X-Nibble-LazyCat-Token");
+        ctx.headers.del("X-Nibble-LazyCat-Uid");
+        ctx.headers.del("Authorization");
+        ctx.headers.del("Origin");
+        ctx.headers.del("Referer");
+        ctx.proxy.to("https://file." + box[1], {
+          path: "/files/home/" + path.slice(prefix.length),
+          query: "", use_target_host: true, timeout_ms: 120000, on_fail: "error"
+        });
+services:
+  nibble:
+    # upstream: ghcr.io/ca-x/nibble:v0.1.0
+    image: ghcr.io/ca-x/nibble:v0.1.0
+    binds:
+      - /lzcapp/var/nibble:/opengist
+    environment:
+      - APPDOMAIN={{ .S.AppDomain }}
+      - OG_EXTERNAL_URL=https://{{ .S.AppDomain }}
+      - NIBBLE_LAZYCAT_TRUST_KEY={{ printf "%x" (stable_secret "nibble-gateway") }}
+      - NIBBLE_GITHUB_DEVICE_CLIENT_ID={{ if .U.github_device_client_id }}{{ .U.github_device_client_id }}{{ end }}
+      - OG_SSH_GIT_ENABLED=disabled
+usage: |
+  在懒猫微服中打开 Nibble 后，应用会用当前微服账号登录。GitHub Gist 同步可以在设置中单独授权。

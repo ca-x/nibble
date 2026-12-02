@@ -1,0 +1,15 @@
+services:
+  nibble:
+    image: ghcr.io/ca-x/nibble:latest
+    restart: unless-stopped
+    ports:
+      - "6157:6157"
+      - "2222:2222"
+    volumes:
+      - "${NIBBLE_DATA_DIR:-./nibble-data}:/opengist"
+      # - "./config.yml:/config.yml:ro"
+    environment:
+      UID: "${NIBBLE_UID:-1000}"
+      GID: "${NIBBLE_GID:-1000}"
+      # OG_EXTERNAL_URL: https://snippets.example.com
+      # NIBBLE_GITHUB_DEVICE_CLIENT_ID: ""

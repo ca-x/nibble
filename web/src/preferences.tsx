@@ -1,0 +1,227 @@
+import { createContext, useContext, useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
+
+export type Language = 'en' | 'zh'
+export type Theme = 'system' | 'light' | 'dark'
+
+type Preferences = {
+  lang: Language
+  theme: Theme
+  indent: '2' | '4' | 'tab'
+  lineNumbers: boolean
+}
+
+const text = {
+  skip: ['Skip to content', '跳到正文'],
+  library: ['Library', '片段库'], my: ['My snippets', '我的片段'], recent: ['Recent', '最近更新'],
+  public: ['Public', '公开'], unlisted: ['Unlisted', '链接可见'], private: ['Private', '私密'],
+  explore: ['Explore', '探索'], starred: ['Starred', '已收藏'], forked: ['Forks', '派生'],
+  topics: ['Topics', '主题'], allTopics: ['All topics', '所有主题'],
+  new: ['New snippet', '新建片段'], home: ['Nibble home', 'Nibble 首页'],
+  settings: ['Settings', '设置'], search: ['Search snippets…', '搜索代码片段…'], clearSearch: ['Clear search', '清除搜索'],
+  sort: ['Sort snippets', '排序'], newest: ['Recently updated', '最近更新'], oldest: ['Oldest updated', '最早更新'], nameSort: ['Title A to Z', '按标题排序'],
+  signIn: ['Sign in', '登录'], signOut: ['Sign out', '退出登录'], signUp: ['Create account', '创建账户'],
+  username: ['Username', '用户名'], password: ['Password', '密码'],
+  signInPrompt: ['Sign in to create and manage your snippets.', '登录后创建和管理你的代码片段。'],
+  registerPrompt: ['Create an account on this Nibble instance.', '在此 Nibble 实例上创建账户。'],
+  providerSignIn: ['Continue with', '使用以下服务登录'],
+  existingAccount: ['Already have an account?', '已有账户？'],
+  missingAccount: ['New to Nibble?', '还没有账户？'],
+  noSnippets: ['No snippets yet', '暂无片段'], noSearch: ['No snippets found', '未找到片段'],
+  noSearchHelp: ['Try a different keyword or clear the topic filter.', '请换一个搜索词，或清除主题筛选。'],
+  noMyHelp: ['Create your first snippet to start a version history.', '创建第一个片段，开始记录版本。'],
+  noPublicHelp: ['Public snippets will appear here when someone publishes one.', '有人发布公开片段后，它会出现在这里。'],
+  noStarsHelp: ['Snippets you star will appear here.', '你收藏的片段会出现在这里。'],
+  noForksHelp: ['Snippets you fork will appear here.', '你派生的片段会出现在这里。'],
+  selectSnippet: ['Select a snippet', '选择片段'], selectHelp: ['Open a snippet to view its files, history and discussion.', '打开片段以查看文件、历史与讨论。'],
+  previous: ['Previous page', '上一页'], next: ['Next page', '下一页'],
+  back: ['Back to snippets', '返回片段列表'], loading: ['Loading…', '正在加载…'], retry: ['Try again', '重试'],
+  error: ['Something went wrong. Please try again.', '操作失败，请重试。'],
+  unauthorized: ['Sign in to continue.', '请先登录。'],
+  forbidden: ['You don’t have permission to do this.', '你没有执行此操作的权限。'],
+  notFound: ['This item is unavailable.', '此内容不可用。'],
+  requestConflict: ['This item changed since you opened it. Reload before making another edit.', '此内容已被更新。请重新加载后再编辑。'],
+  edit: ['Edit', '编辑'], delete: ['Delete', '删除'], remove: ['Remove', '移除'], save: ['Save changes', '保存修改'], saved: ['Changes saved.', '已保存修改。'], cancel: ['Cancel', '取消'],
+  star: ['Star', '收藏'], unstar: ['Unstar', '取消收藏'], fork: ['Fork', '派生'],
+  more: ['More actions', '更多操作'], clone: ['Clone with HTTPS', '通过 HTTPS 克隆'], cloneSsh: ['Clone with SSH', '通过 SSH 克隆'], share: ['Copy link', '复制链接'], copyEmbed: ['Copy embed code', '复制嵌入代码'],
+  download: ['Download ZIP', '下载 ZIP'], raw: ['Raw', '原始文件'], copy: ['Copy', '复制'], copied: ['Copied.', '已复制。'],
+  archived: ['Archived', '已归档'], archive: ['Archive snippet', '归档片段'], unarchive: ['Unarchive snippet', '取消归档'],
+  archiveQuestion: ['Archive this snippet?', '归档此片段？'], archiveHelp: ['The snippet remains readable. Unarchive it to edit its files.', '归档后仍可查看。取消归档后可以编辑文件。'],
+  deleteQuestion: ['Delete this snippet?', '删除此片段？'], deleteHelp: ['Its files and revision history will be removed from Nibble.', 'Nibble 将删除其文件和修订历史。'],
+  files: ['Files', '文件'], history: ['Revisions', '修订历史'], discussion: ['Discussion', '讨论'],
+  viewedRevision: ['Viewing revision', '正在查看修订'], currentRevision: ['Back to latest', '返回最新版本'],
+  noRevisions: ['No revisions found.', '未找到修订记录。'], noComments: ['No comments yet.', '暂无评论。'],
+  comment: ['Comment', '评论'], writeComment: ['Write a comment', '撰写评论'], postComment: ['Post comment', '发表评论'],
+  editComment: ['Edit comment', '编辑评论'], deleteComment: ['Delete comment', '删除评论'], deletedComment: ['The comment will be removed from this discussion.', '这条评论将从讨论中移除。'],
+  code: ['Code', '代码'], preview: ['Preview', '预览'], emptyFile: ['Empty file', '空文件'],
+  title: ['Title', '标题'], description: ['Description', '描述'], optional: ['Optional', '选填'],
+  titlePlaceholder: ['Name this snippet', '为片段命名'], descriptionPlaceholder: ['What is this snippet for?', '这个片段有什么用途？'],
+  topicHelp: ['Separate topics with commas.', '请用逗号分隔主题。'], visibility: ['Visibility', '可见性'],
+  filename: ['File name', '文件名'], fileContent: ['File content', '文件内容'], editSnippet: ['Edit snippet', '编辑片段'],
+  editorViewport: ['Code editor scroll area', '代码编辑器滚动区域'],
+  editorKeyboardHelp: ['Tab indents. Press Esc, then Tab to leave the editor.', 'Tab 插入缩进。按 Esc 后再按 Tab 可离开编辑器。'],
+  addFile: ['Add file', '添加文件'], uploadFile: ['Upload files', '上传文件'], removeFile: ['Remove file', '移除文件'],
+  fileDrop: ['Drop text files here to add them.', '将文本文件拖到这里。'],
+  fileTooLarge: ['Choose text files smaller than 2 MB.', '请选择小于 2 MB 的文本文件。'],
+  fileCannotRead: ['Could not read one of the selected text files.', '无法读取所选文本文件。'],
+  duplicateFile: ['Each file needs a distinct name.', '每个文件的名称必须不同。'], noNamedFile: ['Give each file a name before saving.', '保存前请为每个文件命名。'],
+  commitMessage: ['Revision note', '修订说明'], create: ['Create snippet', '创建片段'], creating: ['Creating…', '正在创建…'],
+  updated: ['Updated', '更新于'], created: ['Created', '创建于'], today: ['Today', '今天'],
+  appearance: ['Appearance', '外观'], account: ['Account', '账户'], integrations: ['Integrations', '集成'],
+  github: ['GitHub Gist', 'GitHub Gist'], tokens: ['Access tokens', '访问令牌'], profile: ['Profile', '个人资料'], security: ['Security', '安全'],
+  interface: ['Interface', '界面'], editor: ['Editor', '编辑器'], display: ['Theme', '主题'],
+  displayHelp: ['Choose how Nibble looks on this device.', '选择此设备上 Nibble 的外观。'],
+  system: ['System', '跟随系统'], light: ['Light', '浅色'], dark: ['Dark', '深色'],
+  language: ['Language', '语言'], langHelp: ['Choose the language for menus and messages.', '选择菜单与消息的语言。'],
+  indent: ['Indentation', '缩进'], spaces2: ['2 spaces', '2 个空格'], spaces4: ['4 spaces', '4 个空格'], useTabs: ['Tabs', '制表符'],
+  indentHelp: ['Set the indentation inserted inside the code editor.', '设置代码编辑器插入的缩进。'],
+  lineNumbers: ['Show line numbers', '显示行号'], lineNumbersHelp: ['Display file line numbers beside the code.', '在代码旁显示文件行号。'],
+  email: ['Email', '邮箱'],
+  twoFactor: ['Two-factor authentication', '双重验证'],
+  twoFactorHelp: ['Use an authenticator app to generate a code when you sign in.', '登录时使用身份验证器生成验证码。'],
+  enableTwoFactor: ['Set up authenticator', '设置身份验证器'],
+  disableTwoFactor: ['Turn off two-factor authentication', '关闭双重验证'],
+  twoFactorOn: ['Two-factor authentication is on.', '已开启双重验证。'],
+  twoFactorOff: ['Two-factor authentication is off.', '尚未开启双重验证。'],
+  twoFactorVerify: ['Verify and enable', '验证并开启'],
+  twoFactorSignIn: ['Verify sign-in', '验证登录'],
+  twoFactorSignInHelp: ['Enter a code from your authenticator or use one of your recovery codes.', '请输入身份验证器中的验证码，或使用恢复码。'],
+  twoFactorScan: ['Scan this QR code with your authenticator app or enter the setup key manually.', '在身份验证器中扫描二维码，或手动输入设置密钥。'],
+  twoFactorQr: ['Authenticator setup QR code', '身份验证器设置二维码'],
+  twoFactorKey: ['Setup key', '设置密钥'],
+  authenticatorCode: ['Authentication code', '身份验证码'],
+  authenticatorConfirmHelp: ['Enter the six-digit code shown in your authenticator.', '请输入身份验证器显示的六位数字验证码。'],
+  recoveryCodes: ['Recovery codes', '恢复码'],
+  recoveryHelp: ['Save these codes in a safe place. Each code can be used once to sign in.', '请妥善保存这些恢复码。每个恢复码只能用于登录一次。'],
+  recoveryReplace: ['Replace recovery codes', '更换恢复码'],
+  recoveryReplaceHelp: ['Replacing the codes invalidates your previous recovery codes.', '更换后，旧的恢复码将失效。'],
+  twoFactorDisableHelp: ['Only a password or connected identity will be required the next time you sign in.', '下次登录时，只需密码或已连接的账户。'],
+  backToSignIn: ['Back to sign in', '返回登录'],
+ currentPassword: ['Current password', '当前密码'], newPassword: ['New password', '新密码'],
+  changePassword: ['Change password', '修改密码'], saveProfile: ['Save profile', '保存个人资料'],
+  sync: ['Sync', '同步'], githubHelp: ['Import gists here. To publish a public or unlisted snippet, open its More actions menu.', '在这里导入 Gist。可在公开或链接可见片段的「更多操作」菜单中推送到 GitHub。'],
+  githubDisabled: ['GitHub device authorization is disabled on this instance.', '此实例未启用 GitHub 设备授权。'],
+  connect: ['Connect GitHub', '连接 GitHub'], disconnect: ['Disconnect', '断开连接'], connected: ['Connected', '已连接'],
+  disconnected: ['Not connected', '未连接'], authorize: ['Open GitHub', '打开 GitHub'],
+  verificationCode: ['Device code', '设备验证码'], deviceHelp: ['Enter this code on GitHub, then return here.', '在 GitHub 中输入此验证码，然后返回这里。'],
+  waiting: ['Waiting for GitHub authorization…', '正在等待 GitHub 授权…'], expired: ['This device code expired. Start a new connection.', '设备验证码已过期，请重新连接。'],
+  denied: ['GitHub declined the connection.', 'GitHub 拒绝了此连接。'],
+  autoPull: ['Automatically pull from GitHub', '自动从 GitHub 拉取'], autoPullHelp: ['Check GitHub for new or updated gists at a regular interval.', '定期检查 GitHub 上新增或更新的 Gist。'],
+  interval: ['Sync interval (minutes)', '同步间隔（分钟）'], pull: ['Pull now', '立即拉取'],
+  lastSynced: ['Last sync', '上次同步'], never: ['Never', '尚未同步'],
+  disconnectQuestion: ['Disconnect GitHub?', '断开 GitHub 连接？'], disconnectHelp: ['Automatic pulls stop. Imported snippets stay in Nibble.', '自动拉取将停止，已导入的片段会保留在 Nibble。'],
+  push: ['Push to GitHub', '推送到 GitHub'], pushed: ['Snippet pushed to GitHub.', '片段已推送到 GitHub。'],
+  pushQuestion: ['Push this snippet to GitHub?', '将此片段推送到 GitHub？'],
+  pushHelp: ['The current files will be sent to your connected GitHub account.', '当前文件将发送到已连接的 GitHub 账户。'],
+  pushUnlistedHelp: ['GitHub stores this as a secret gist. Anyone with its link can open it.', 'GitHub 会将其保存为秘密 Gist。知道链接的人都可访问。'],
+  providerError: ['GitHub could not complete the request.', 'GitHub 未能完成请求。'],
+  tokenHelp: ['Use access tokens with the Nibble API or Git over HTTPS.', '使用访问令牌调用 Nibble API，或通过 HTTPS 使用 Git。'],
+  tokenName: ['Token name', '令牌名称'], newToken: ['Generate token', '生成令牌'], noTokens: ['No access tokens have been created.', '尚未创建访问令牌。'],
+  tokenOnce: ['Copy this token now. It will not be displayed again.', '请立即复制此令牌。此后将不再显示。'],
+  revoke: ['Revoke', '吊销'], revokeQuestion: ['Revoke this token?', '吊销此令牌？'], revokeHelp: ['Any clients using it will lose access.', '使用此令牌的客户端将无法继续访问。'],
+  currentUser: ['Signed in as', '当前登录为'], admin: ['Administrator', '管理员'],
+  showPassword: ['Show password', '显示密码'], hidePassword: ['Hide password', '隐藏密码'],
+  sshKeys: ['SSH keys', 'SSH 密钥'], sshHelp: ['Add a public SSH key to clone and push snippets.', '添加 SSH 公钥后，可克隆和推送片段。'],
+  keyLabel: ['Key title', '密钥名称'], publicKey: ['Public key', '公钥'], addKey: ['Add SSH key', '添加 SSH 密钥'],
+  noKeys: ['No SSH keys have been added.', '尚未添加 SSH 密钥。'], removeKeyHelp: ['Git clients using this key will lose access.', '使用此密钥的 Git 客户端将无法继续访问。'],
+  users: ['Users', '用户'], owner: ['Owner', '所有者'], link: ['Link', '链接'],
+  displayName: ['Display name', '显示名称'],
+  expires: ['Expiration', '到期时间'], expirationHint: ['The snippet becomes unavailable when this time is reached.', '到达设定时间后，片段将无法访问。'],
+  downloadFile: ['Download file', '下载文件'],
+  binaryFile: ['Binary file', '二进制文件'],
+  binaryEditing: ['This snippet contains binary files. Clone it with Git to edit its files.', '此片段包含二进制文件。请使用 Git 克隆后编辑。'],
+  scope: ['Permissions', '权限'], scopeAll: ['Read and write', '读取和写入'], scopeRead: ['Read', '读取'], scopeWrite: ['Write', '写入'],
+  administration: ['Administration', '实例管理'], registration: ['Account registration', '账户注册'],
+  registrationHint: ['Allow visitors to create an account on this instance.', '允许访客在此实例创建账户。'],
+  requireLogin: ['Require sign-in', '要求登录'], requireLoginHint: ['Ask visitors to sign in before browsing snippets.', '访客需先登录才能浏览片段。'],
+  maintenance: ['Maintenance', '维护'], reconcile: ['Reconcile repositories', '校对仓库'],
+  reconcileHint: ['Compare Git repositories with their records and refresh the library.', '对照 Git 仓库与数据库记录，并刷新片段库。'],
+  reconcileQuestion: ['Reconcile all repositories?', '校对所有仓库？'],
+  snippets: ['Snippets', '代码片段'], noUsers: ['No accounts found.', '未找到用户。'],
+  sourceSnippet: ['Original snippet', '源片段'], ownerSnippets: ['Snippets by', '片段作者'],
+  newTokenWrite: ['Read and write tokens', '读写令牌'],
+
+} as const
+
+export type Message = keyof typeof text
+
+const defaults: Preferences = {
+  lang: navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en',
+  theme: 'system',
+  indent: '2',
+  lineNumbers: true,
+}
+
+function read(): Preferences {
+  try {
+    const stored = JSON.parse(localStorage.getItem('nibble.preferences') ?? '{}')
+    if (stored === null || typeof stored !== 'object') return defaults
+    return {
+      lang: stored.lang === 'zh' || stored.lang === 'en' ? stored.lang : defaults.lang,
+      theme: ['system', 'light', 'dark'].includes(stored.theme) ? stored.theme : defaults.theme,
+      indent: ['2', '4', 'tab'].includes(stored.indent) ? stored.indent : defaults.indent,
+      lineNumbers: typeof stored.lineNumbers === 'boolean' ? stored.lineNumbers : defaults.lineNumbers,
+    }
+  } catch {
+    return defaults
+  }
+}
+
+const PreferencesContext = createContext<{
+  prefs: Preferences
+  update: (patch: Partial<Preferences>) => void
+} | null>(null)
+
+export function PreferenceProvider({ children }: { children: ReactNode }) {
+  const [prefs, setPrefs] = useState(read)
+  useEffect(() => {
+    const root = document.documentElement
+    root.lang = prefs.lang === 'zh' ? 'zh-CN' : 'en'
+    if (prefs.theme === 'system') root.removeAttribute('data-theme')
+    else root.dataset.theme = prefs.theme
+    const appearance = window.matchMedia('(prefers-color-scheme: dark)')
+    function syncMode() {
+      root.dataset.mode = prefs.theme === 'system' ? appearance.matches ? 'dark' : 'light' : prefs.theme
+    }
+    syncMode()
+    appearance.addEventListener('change', syncMode)
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+    if (meta) meta.content = prefs.theme === 'system' ? 'light dark' : prefs.theme
+    try { localStorage.setItem('nibble.preferences', JSON.stringify({ ...prefs, theme: prefs.theme === 'system' ? undefined : prefs.theme })) } catch { /* Session-local preferences still apply. */ }
+    return () => appearance.removeEventListener('change', syncMode)
+  }, [prefs])
+
+  useEffect(() => {
+    function sync(event: StorageEvent) {
+      if (event.key === 'nibble.preferences' || event.key === null) setPrefs(read())
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
+
+  function update(patch: Partial<Preferences>) {
+    setPrefs(previous => ({ ...previous, ...patch }))
+  }
+
+  return <PreferencesContext.Provider value={{ prefs, update }}>{children}</PreferencesContext.Provider>
+}
+
+export function usePreferences() {
+  const context = useContext(PreferencesContext)
+  if (!context) throw new Error('PreferenceProvider is missing')
+  const { prefs, update } = context
+  const lang = prefs.lang
+  const locale = lang === 'zh' ? 'zh-CN' : 'en'
+  const t = (key: Message) => text[key][lang === 'zh' ? 1 : 0]
+  const date = (value: string) => {
+    const parsed = new Date(value)
+    if (!Number.isFinite(parsed.valueOf())) return value
+    return new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' }).format(parsed)
+  }
+  const time = (value: string) => {
+    const parsed = new Date(value)
+    if (!Number.isFinite(parsed.valueOf())) return value
+    return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(parsed)
+  }
+  return { prefs, update, lang, t, date, time }
+}

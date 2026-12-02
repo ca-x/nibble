@@ -1,0 +1,49 @@
+.snippet-code-editor {
+  min-inline-size: 0;
+  inline-size: 100%;
+  contain: inline-size;
+  color: var(--ink);
+  background: var(--code-surface);
+}
+
+.snippet-code-editor .cm-editor {
+  min-inline-size: 0;
+}
+
+.snippet-code-editor .cm-scroller {
+  min-block-size: 8rem;
+  max-block-size: min(26rem, 54vh);
+  max-block-size: min(26rem, 54dvh);
+  overflow: auto;
+  font: 400 .875rem/1.65 var(--mono);
+}
+
+.snippet-code-editor .cm-content {
+  min-block-size: 12rem;
+  padding-block: .65rem;
+}
+
+.snippet-code-editor .cm-line {
+  padding-inline: .75rem;
+}
+
+.snippet-code-editor .cm-gutters {
+  background: var(--code-gutter);
+  color: var(--muted);
+  border-inline-end: 1px solid var(--rule);
+}
+
+.snippet-code-editor .cm-lineNumbers .cm-gutterElement {
+  padding-inline: .55rem;
+}
+
+.snippet-code-editor .cm-editor:is(.cm-focused, :has(.cm-scroller:focus-visible, .cm-content:focus-visible)) {
+  outline: 2px solid var(--focus, currentColor);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .snippet-code-editor .cm-editor:is(.cm-focused, :has(.cm-scroller:focus-visible, .cm-content:focus-visible)) {
+    outline-color: Highlight;
+  }
+}

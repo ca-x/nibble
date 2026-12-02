@@ -1,0 +1,222 @@
+name: Build and publish Nibble
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+concurrency:
+  group: nibble-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    if: github.repository == 'ca-x/nibble'
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      revision: ${{ steps.version.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify the first-release UI audit
+        if: github.ref_name == 'v0.1.0'
+        run: python3 scripts/ui-audit.py
+      - name: Match the tag and package version
+        id: version
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import tomllib
+          import subprocess
+
+          tag = os.environ['TAG_NAME']
+          with open('rust/app/Cargo.toml', 'rb') as manifest:
+              version = tomllib.load(manifest)['package']['version']
+          if tag != f'v{version}' or not re.fullmatch(r'v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', tag):
+              raise SystemExit('Release tag must equal the stable Cargo version, prefixed by v')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f'tag={tag}\n')
+              revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+              output.write(f'revision={revision}\n')
+          PY
+
+  binaries:
+    needs: [check, version]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            platform: linux-amd64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            platform: linux-arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            platform: macos-amd64
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            platform: macos-arm64
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            platform: windows-amd64
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            platform: windows-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web application
+        shell: bash
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Install Rust target
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: rustup toolchain install 1.89.0 --profile minimal --target "$TARGET"
+      - name: Install musl compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y musl-tools
+      - name: Build the binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo +1.89.0 build --locked --release -p nibble --target "$TARGET"
+      - name: Smoke-test and package the binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: python scripts/package-release.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nibble-${{ matrix.platform }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  image:
+    needs: [check, version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Check for an existing version tag
+        id: image
+        env:
+          IMAGE: ghcr.io/ca-x/nibble
+          TAG: ${{ needs.version.outputs.tag }}
+          REVISION: ${{ needs.version.outputs.revision }}
+        run: scripts/verify-image.sh inspect
+      - name: Build and smoke-test the Linux image
+        if: steps.image.outputs.exists != 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: nibble:smoke
+          cache-from: type=gha,scope=nibble-container
+          cache-to: type=gha,mode=max,scope=nibble-container
+      - name: Exercise initialization and persistence
+        if: steps.image.outputs.exists != 'true'
+        run: scripts/test-container.sh nibble:smoke
+      - name: Publish the versioned multi-platform image
+        if: steps.image.outputs.exists != 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/ca-x/nibble:${{ needs.version.outputs.tag }}
+          annotations: |
+            index:org.opencontainers.image.revision=${{ needs.version.outputs.revision }}
+            index:org.opencontainers.image.version=${{ needs.version.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/ca-x/nibble
+            org.opencontainers.image.revision=${{ needs.version.outputs.revision }}
+            org.opencontainers.image.version=${{ needs.version.outputs.tag }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=nibble-container
+          cache-to: type=gha,mode=max,scope=nibble-container
+      - name: Verify image platforms and tag identity
+        env:
+          IMAGE: ghcr.io/ca-x/nibble
+          TAG: ${{ needs.version.outputs.tag }}
+          REVISION: ${{ needs.version.outputs.revision }}
+        run: scripts/verify-image.sh required
+
+  release:
+    needs: [binaries, image, version]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: nibble-*
+          merge-multiple: true
+          path: release-assets
+      - name: Publish binaries and checksums
+        env:
+          password: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: scripts/publish-release.sh
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Refresh the latest image alias
+        env:
+          password: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          IMAGE: ghcr.io/ca-x/nibble
+        run: |
+          newest=$(gh release view --json tagName --jq .tagName)
+          if [[ "$newest" == "$RELEASE_TAG" ]]; then
+            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$RELEASE_TAG"
+          fi

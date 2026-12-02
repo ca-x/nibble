@@ -1,0 +1,1348 @@
+use std::collections::BTreeMap;
+
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::Response,
+    routing::{get, post, put},
+};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    Set, TransactionTrait,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::{
+    App,
+    auth::{self, User},
+    db::{self, account, comment, gist, github_link, star},
+    error::{Error, Result},
+    git::GitStore,
+};
+
+const PAGE_SIZE: usize = 24;
+const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+const SEARCH_BYTES: usize = 48 * 1024;
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Visibility {
+    #[default]
+    Public,
+    Unlisted,
+    Private,
+}
+
+impl Visibility {
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Unlisted => "unlisted",
+            Self::Private => "private",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Self {
+        match text {
+            "public" => Self::Public,
+            "unlisted" => Self::Unlisted,
+            _ => Self::Private,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub(crate) struct Edit {
+    #[serde(default)]
+    pub(crate) title: String,
+    #[serde(default)]
+    pub(crate) description: String,
+    #[serde(default)]
+    pub(crate) visibility: Visibility,
+    #[serde(default)]
+    pub(crate) topics: Vec<String>,
+    pub(crate) files: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) message: String,
+    pub(crate) archived: Option<bool>,
+    pub(crate) revision: Option<String>,
+    pub(crate) version: Option<String>,
+    pub(crate) expires_at: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Pending {
+    edit: Edit,
+    author: String,
+    fork: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Summary {
+    id: String,
+    title: String,
+    description: String,
+    visibility: String,
+    topics: Vec<String>,
+    owner: String,
+    updated_at: String,
+    created_at: String,
+    archived: bool,
+    stars: u64,
+    forks: u64,
+    file_count: i32,
+    preview_filename: String,
+    preview: String,
+    starred: bool,
+    github_id: Option<String>,
+    revision: String,
+    version: String,
+    clone_url: String,
+    ssh_url: Option<String>,
+    expires_at: Option<String>,
+    fork_of: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Gist {
+    #[serde(flatten)]
+    summary: Summary,
+    pub(crate) files: BTreeMap<String, String>,
+    binary_files: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ListQuery {
+    scope: Option<String>,
+    query: Option<String>,
+    topic: Option<String>,
+    owner: Option<String>,
+    page: Option<usize>,
+    sort: Option<String>,
+}
+
+pub(crate) fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/gists", get(list).post(create))
+        .route("/api/gists/public", get(list_public))
+        .route("/api/gists/starred", get(list_starred))
+        .route("/api/gists/liked", get(list_starred))
+        .route("/api/gists/forked", get(list_forked))
+        .route(
+            "/api/gists/{id}",
+            get(get_gist).patch(update).delete(remove),
+        )
+        .route("/api/gists/{id}/commits", get(commits))
+        .route("/api/gists/{id}/revisions/{sha}", get(revision))
+        .route("/api/gists/{id}/archive", get(archive))
+        .route("/api/gists/{id}/raw/{*file}", get(raw))
+        .route("/api/gists/{id}/files/{revision}/{*file}", get(raw_compat))
+        .route("/api/gists/{id}/star", get(status_star).put(toggle_star))
+        .route("/api/gists/{id}/like", get(status_star).put(toggle_star))
+        .route("/api/gists/{id}/forks", get(forks).post(fork))
+        .route(
+            "/api/gists/{id}/comments",
+            get(list_comments).post(write_comment),
+        )
+        .route(
+            "/api/gists/{id}/comments/{comment}",
+            get(read_comment).patch(edit_comment).delete(delete_comment),
+        )
+        .route("/api/admin/registration", put(registration))
+        .route("/api/admin/users", get(users))
+        .route("/api/admin/gists", get(admin_gists))
+        .route("/api/admin/reconcile", post(admin_reconcile))
+        .layer(DefaultBodyLimit::max(MAX_TEXT_BYTES + 64 * 1024))
+}
+
+pub(crate) async fn git_call<T, F>(app: &App, operation: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&GitStore) -> anyhow::Result<T> + Send + 'static,
+{
+    let git = app.git.clone();
+    Ok(tokio::task::spawn_blocking(move || operation(&git)).await??)
+}
+
+fn normalize(mut edit: Edit, allow_empty_files: bool) -> Result<Edit> {
+    edit.title = edit.title.trim().into();
+    edit.description = edit.description.trim().into();
+    edit.message = edit.message.trim().into();
+    if edit.title.len() > 240 || edit.description.len() > 16_000 || edit.message.len() > 1000 {
+        return Err(Error::bad(
+            "The title, description or commit message is too long",
+        ));
+    }
+    if (!allow_empty_files && edit.files.is_empty())
+        || edit.files.values().any(|text| text.contains('\0'))
+        || edit.files.len() > 100
+        || edit.files.values().map(String::len).sum::<usize>() > MAX_TEXT_BYTES
+    {
+        return Err(Error::bad(
+            "Use 1–100 files and keep their total size under 2 MiB",
+        ));
+    }
+    for name in edit.files.keys() {
+        if name.len() > 240
+            || name.split('/').any(|part| {
+                part.is_empty()
+                    || part == "."
+                    || part == ".."
+                    || part.eq_ignore_ascii_case(".git")
+                    || part.ends_with(['.', ' '])
+                    || part.chars().any(|ch| {
+                        ch.is_control()
+                            || matches!(ch, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                    })
+            })
+        {
+            return Err(Error::bad("Use valid relative paths for file names"));
+        }
+    }
+    if edit.title.is_empty() {
+        edit.title = edit
+            .files
+            .first_key_value()
+            .map_or("Untitled snippet", |(name, _)| name)
+            .into();
+    }
+    edit.topics.retain(|topic| !topic.trim().is_empty());
+    for topic in &mut edit.topics {
+        *topic = topic.trim().to_lowercase();
+        if topic.len() > 35
+            || !topic
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || ch == '-' || ch == '_')
+        {
+            return Err(Error::bad(
+                "Use letters, numbers, dashes or underscores in topics",
+            ));
+        }
+    }
+    edit.topics.sort_unstable();
+    edit.topics.dedup();
+    if edit.topics.len() > 20 {
+        return Err(Error::bad("Use up to 20 topics"));
+    }
+    if let Some(expires_at) = &mut edit.expires_at {
+        *expires_at = chrono::DateTime::parse_from_rfc3339(expires_at)
+            .map_err(|_| Error::bad("Use an RFC 3339 expiry date"))?
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    }
+    Ok(edit)
+}
+
+pub(crate) async fn model(app: &App, id: &str) -> Result<gist::Model> {
+    let row = gist::Entity::find_by_id(id)
+        .one(&app.db)
+        .await?
+        .ok_or_else(Error::missing)?;
+    if row.deleted_at.is_some() || row.expires_at.as_ref().is_some_and(|t| *t <= db::now()) {
+        return Err(Error::missing());
+    }
+    Ok(row)
+}
+
+pub(crate) async fn can_read(app: &App, user: Option<&User>, row: &gist::Model) -> Result<()> {
+    if let Some(user) = user {
+        user.allow("read")?;
+    }
+    let require_login = auth::gists_policy(app).await?;
+    if require_login && user.is_none() {
+        return Err(Error::unauthenticated());
+    }
+    if row.visibility == "private" && !user.is_some_and(|user| user.is_owner(&row.owner_id)) {
+        return Err(Error::missing());
+    }
+    if row.revision.is_none() {
+        return Err(Error::missing());
+    }
+    Ok(())
+}
+
+pub(crate) fn can_write(user: &User, row: &gist::Model) -> Result<()> {
+    user.allow("write")?;
+    if user.is_owner(&row.owner_id) {
+        Ok(())
+    } else {
+        Err(Error::missing())
+    }
+}
+
+async fn active_row(app: &App, id: &str, user: Option<&User>) -> Result<gist::Model> {
+    let row = model(app, id).await?;
+    can_read(app, user, &row).await?;
+    Ok(row)
+}
+
+fn query_visible() -> Condition {
+    Condition::all()
+        .add(gist::Column::DeletedAt.is_null())
+        .add(gist::Column::Revision.is_not_null())
+        .add(
+            Condition::any()
+                .add(gist::Column::ExpiresAt.is_null())
+                .add(gist::Column::ExpiresAt.gt(db::now())),
+        )
+}
+
+fn origin(app: &App, headers: &HeaderMap) -> String {
+    if let Some(url) = &app.config.external_url {
+        return url.origin().ascii_serialization();
+    }
+    headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|host| url::Url::parse(&format!("http://{host}")).ok())
+        .map_or_else(
+            || format!("http://localhost:{}", app.config.http_port),
+            |url| url.origin().ascii_serialization(),
+        )
+}
+
+async fn summary(
+    app: &App,
+    headers: &HeaderMap,
+    user: Option<&User>,
+    row: gist::Model,
+) -> Result<Summary> {
+    let owner = account::Entity::find_by_id(&row.owner_id)
+        .one(&app.db)
+        .await?
+        .ok_or_else(Error::missing)?
+        .username;
+    let stars = star::Entity::find()
+        .filter(star::Column::GistId.eq(&row.id))
+        .count(&app.db)
+        .await?;
+    let forks = gist::Entity::find()
+        .filter(query_visible())
+        .filter(gist::Column::ForkOf.eq(&row.id))
+        .filter(gist::Column::Visibility.eq("public"))
+        .count(&app.db)
+        .await?;
+    let (starred, github_id) = match user {
+        Some(user) => {
+            let starred = star::Entity::find_by_id((row.id.clone(), user.id.clone()))
+                .one(&app.db)
+                .await?
+                .is_some();
+            let github_id = github_link::Entity::find()
+                .filter(github_link::Column::GistId.eq(&row.id))
+                .filter(github_link::Column::AccountId.eq(&user.id))
+                .one(&app.db)
+                .await?
+                .map(|link| link.github_id);
+            (starred, github_id)
+        }
+        None => (false, None),
+    };
+    let origin = origin(app, headers);
+    let clone_url = format!("{origin}/git/{owner}/{}.git", row.id);
+    let ssh_url = (app.config.ssh_mode != "disabled").then(|| {
+        let parsed = url::Url::parse(&origin).ok();
+        let host = app
+            .config
+            .external_ssh_domain
+            .as_deref()
+            .or_else(|| parsed.as_ref().and_then(url::Url::host_str))
+            .unwrap_or("localhost");
+        let login = app.config.ssh_user.as_deref().unwrap_or("git");
+        format!(
+            "ssh://{login}@{host}:{}/{owner}/{}.git",
+            app.config.ssh_port, row.id
+        )
+    });
+    Ok(Summary {
+        version: row.updated_at.clone(),
+        id: row.id,
+        title: row.title,
+        description: row.description,
+        visibility: row.visibility,
+        topics: serde_json::from_value(row.topics)?,
+        owner,
+        updated_at: row.updated_at,
+        created_at: row.created_at,
+        archived: row.archived,
+        stars,
+        forks,
+        file_count: row.file_count,
+        preview_filename: row.preview_filename,
+        preview: row.preview,
+        starred,
+        github_id,
+        revision: row.revision.unwrap_or_default(),
+        clone_url,
+        ssh_url,
+        expires_at: row.expires_at,
+        fork_of: row.fork_of,
+    })
+}
+
+pub(crate) async fn full(
+    app: &App,
+    headers: &HeaderMap,
+    user: Option<&User>,
+    row: gist::Model,
+) -> Result<Gist> {
+    let (files, binary_files) = view(app, &row).await?;
+    Ok(Gist {
+        summary: summary(app, headers, user, row).await?,
+        files,
+        binary_files,
+    })
+}
+
+async fn view(app: &App, row: &gist::Model) -> Result<(BTreeMap<String, String>, Vec<String>)> {
+    let id = row.id.clone();
+    let revision = row.revision.clone().ok_or_else(Error::missing)?;
+    git_call(app, move |git| git.view_files(&id, Some(&revision))).await
+}
+
+pub(crate) async fn snapshot(app: &App, row: &gist::Model) -> Result<BTreeMap<String, String>> {
+    let id = row.id.clone();
+    let revision = row.revision.clone().ok_or_else(Error::missing)?;
+    let text = git_call(app, move |git| match git.files(&id, Some(&revision)) {
+        Ok(files) => Ok(Some(files)),
+        Err(error)
+            if matches!(
+                error.downcast_ref::<crate::git::GitStoreError>(),
+                Some(crate::git::GitStoreError::UnsupportedContent { .. })
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    })
+    .await?;
+    text.ok_or_else(|| Error::conflict("This snippet contains binary files. Use Git to edit it."))
+}
+
+async fn list(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<Value>> {
+    select(&app, &headers, query).await
+}
+
+async fn list_public(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(mut query): Query<ListQuery>,
+) -> Result<Json<Value>> {
+    query.scope = Some("public".into());
+    select(&app, &headers, query).await
+}
+
+async fn list_starred(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(mut query): Query<ListQuery>,
+) -> Result<Json<Value>> {
+    query.scope = Some("starred".into());
+    select(&app, &headers, query).await
+}
+
+async fn list_forked(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(mut query): Query<ListQuery>,
+) -> Result<Json<Value>> {
+    query.scope = Some("forked".into());
+    select(&app, &headers, query).await
+}
+
+async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json<Value>> {
+    let user = auth::current(app, headers).await?;
+    let require_login = auth::gists_policy(app).await?;
+    if require_login && user.is_none() {
+        return Err(Error::unauthenticated());
+    }
+    if let Some(user) = &user {
+        user.allow("read")?;
+    }
+    let scope = query.scope.as_deref().unwrap_or("public");
+    let mut rows = gist::Entity::find().filter(query_visible());
+    match scope {
+        "public" => rows = rows.filter(gist::Column::Visibility.eq("public")),
+        "mine" | "forked" => {
+            let user = user.as_ref().ok_or_else(Error::unauthenticated)?;
+            rows = rows.filter(gist::Column::OwnerId.eq(&user.id));
+            if scope == "forked" {
+                rows = rows.filter(gist::Column::ForkOf.is_not_null());
+            }
+        }
+        "starred" => {
+            let user = user.as_ref().ok_or_else(Error::unauthenticated)?;
+            let ids: Vec<String> = star::Entity::find()
+                .filter(star::Column::AccountId.eq(&user.id))
+                .all(&app.db)
+                .await?
+                .into_iter()
+                .map(|item| item.gist_id)
+                .collect();
+            rows = rows.filter(gist::Column::Id.is_in(ids)).filter(
+                Condition::any()
+                    .add(gist::Column::Visibility.ne("private"))
+                    .add(gist::Column::OwnerId.eq(&user.id)),
+            );
+        }
+        _ => return Err(Error::bad("Unknown library filter")),
+    }
+    if let Some(owner) = query.owner {
+        let account = account::Entity::find()
+            .filter(account::Column::Username.eq(owner))
+            .one(&app.db)
+            .await?
+            .ok_or_else(Error::missing)?;
+        rows = rows.filter(gist::Column::OwnerId.eq(account.id));
+    }
+    let topic = query.topic.map(|topic| topic.trim().to_lowercase());
+    let search = query.query.unwrap_or_default().to_lowercase();
+    let search_terms: Vec<_> = search.split_whitespace().collect();
+    let rows = match query.sort.as_deref() {
+        Some("oldest") => rows.order_by_asc(gist::Column::UpdatedAt),
+        Some("name") => rows.order_by_asc(gist::Column::Title),
+        _ => rows.order_by_desc(gist::Column::UpdatedAt),
+    };
+    let results = rows.order_by_asc(gist::Column::Id).all(&app.db).await?;
+    let filtered: Vec<_> = results
+        .into_iter()
+        .filter(|row| {
+            let topic_matches = topic.as_ref().is_none_or(|topic| {
+                row.topics
+                    .as_array()
+                    .is_some_and(|values| values.iter().any(|field| field.as_str() == Some(topic)))
+            });
+            let title = row.title.to_lowercase();
+            let description = row.description.to_lowercase();
+            let search_text = row.search_text.to_lowercase();
+            topic_matches
+                && search_terms.iter().all(|term| {
+                    title.contains(term) || description.contains(term) || search_text.contains(term)
+                })
+        })
+        .collect();
+    let total = filtered.len();
+    let page = query.page.unwrap_or(1).max(1);
+    let mut result = Vec::with_capacity(PAGE_SIZE.min(total));
+    for row in filtered
+        .into_iter()
+        .skip(page.saturating_sub(1).saturating_mul(PAGE_SIZE))
+        .take(PAGE_SIZE)
+    {
+        result.push(summary(app, headers, user.as_ref(), row).await?);
+    }
+    Ok(Json(json!({"gists": result, "total": total})))
+}
+
+async fn get_gist(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Gist>> {
+    let user = auth::current(&app, &headers).await?;
+    let row = active_row(&app, &id, user.as_ref()).await?;
+    Ok(Json(full(&app, &headers, user.as_ref(), row).await?))
+}
+
+async fn create(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(edit): Json<Edit>,
+) -> Result<(StatusCode, Json<Gist>)> {
+    let user = auth::require(&app, &headers).await?;
+    let _guard = app.writer.lock().await;
+    let row = create_locked(&app, &user, edit, None, None).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(full(&app, &headers, Some(&user), row).await?),
+    ))
+}
+
+pub(crate) async fn create_locked(
+    app: &App,
+    user: &User,
+    mut edit: Edit,
+    fork_of: Option<String>,
+    fixed_id: Option<String>,
+) -> Result<gist::Model> {
+    user.allow("write")?;
+    if auth::user_by_id(app, &user.id).await?.is_none() {
+        return Err(Error::unauthenticated());
+    }
+    edit.revision = None;
+    let edit = normalize(edit, fork_of.is_some())?;
+    let id = fixed_id.unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    if let Some(row) = gist::Entity::find_by_id(&id).one(&app.db).await? {
+        if row.owner_id != user.id || row.deleted_at.is_some() {
+            return Err(Error::conflict("This snippet ID is already in use"));
+        }
+        if row.pending.is_none() {
+            return Ok(row);
+        }
+        return finish(app, row).await;
+    }
+    let now = db::now();
+    let row = gist::ActiveModel {
+        id: Set(id),
+        owner_id: Set(user.id.clone()),
+        visibility: Set(edit.visibility.text().into()),
+        title: Set(edit.title.clone()),
+        description: Set(String::new()),
+        topics: Set(json!([])),
+        archived: Set(false),
+        fork_of: Set(fork_of.clone()),
+        revision: Set(None),
+        file_count: Set(0),
+        preview_filename: Set(String::new()),
+        preview: Set(String::new()),
+        search_text: Set(String::new()),
+        created_at: Set(now.clone()),
+        updated_at: Set(now),
+        expires_at: Set(None),
+        deleted_at: Set(None),
+        pending: Set(Some(serde_json::to_value(Pending {
+            edit,
+            author: user.username.clone(),
+            fork: fork_of,
+        })?)),
+    }
+    .insert(&app.db)
+    .await?;
+    finish(app, row).await
+}
+
+async fn update(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(edit): Json<Edit>,
+) -> Result<Json<Gist>> {
+    let user = auth::require(&app, &headers).await?;
+    let _guard = app.writer.lock().await;
+    let row = model(&app, &id).await?;
+    let row = edit_locked(&app, &user, row, edit).await?;
+    Ok(Json(full(&app, &headers, Some(&user), row).await?))
+}
+
+pub(crate) async fn edit_locked(
+    app: &App,
+    user: &User,
+    mut row: gist::Model,
+    mut edit: Edit,
+) -> Result<gist::Model> {
+    can_write(user, &row)?;
+    if row.pending.is_some() {
+        row = finish(app, row).await?;
+    }
+    if (edit.revision.is_some() && edit.revision != row.revision)
+        || edit
+            .version
+            .as_ref()
+            .is_some_and(|version| version != &row.updated_at)
+    {
+        return Err(Error::conflict(
+            "This snippet changed. Reload it before saving.",
+        ));
+    }
+    if !view(app, &row).await?.1.is_empty() {
+        return Err(Error::conflict(
+            "This snippet contains binary files. Use Git to edit it.",
+        ));
+    }
+    edit.revision.clone_from(&row.revision);
+    if edit.expires_at.is_none() {
+        edit.expires_at.clone_from(&row.expires_at);
+    }
+    let edit = normalize(edit, false)?;
+    let mut active = gist::ActiveModel::from(row);
+    active.pending = Set(Some(serde_json::to_value(Pending {
+        edit,
+        author: user.username.clone(),
+        fork: None,
+    })?));
+    finish(app, active.update(&app.db).await?).await
+}
+
+async fn finish(app: &App, row: gist::Model) -> Result<gist::Model> {
+    let pending: Pending = serde_json::from_value(
+        row.pending
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("write intent missing"))?,
+    )?;
+    let id = row.id.clone();
+    let files = pending.edit.files.clone();
+    let expected = pending.edit.revision.clone();
+    let author = pending.author;
+    let message = if pending.edit.message.is_empty() {
+        "Update snippet".into()
+    } else {
+        pending.edit.message.clone()
+    };
+    let fork_id = pending.fork;
+    let expected_git = expected.clone();
+    let history = git_call(app, move |git| {
+        let current = git.head_optional(&id);
+        let current = match current {
+            Ok(value) => value,
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<crate::git::GitStoreError>(),
+                    Some(crate::git::GitStoreError::RepositoryNotFound)
+                ) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let head = if let Some(head) = current {
+            let (actual, binary) = git.view_files(&id, Some(&head))?;
+            if fork_id.is_some() || (binary.is_empty() && actual == files) {
+                head
+            } else {
+                if expected_git.as_deref() != Some(head.as_str()) || !binary.is_empty() {
+                    return Ok(None);
+                }
+                match git.commit_at(&id, &head, &files, &author, &message) {
+                    Ok(revision) => revision,
+                    Err(error)
+                        if matches!(
+                            error.downcast_ref::<crate::git::GitStoreError>(),
+                            Some(crate::git::GitStoreError::Conflict { .. })
+                        ) =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        } else {
+            if expected_git.is_some() {
+                anyhow::bail!("previously published Git head is unavailable");
+            }
+            if let Some(source) = fork_id {
+                git.fork(&source, &id)?;
+            } else {
+                git.create(&id, &files, &author)?;
+            }
+            git.head(&id)?
+        };
+        let (text, binary) = git.view_files(&id, Some(&head))?;
+        Ok(Some((head, text, binary)))
+    })
+    .await?;
+    let Some((revision, files, binary)) = history else {
+        let mut active = gist::ActiveModel::from(row);
+        active.pending = Set(None);
+        let cleared = active.update(&app.db).await?;
+        if let Err(error) = project_head(app, cleared).await {
+            tracing::warn!(?error, "Git conflict requires reconciliation");
+        }
+        return Err(Error::conflict(
+            "Git changed while this snippet was being edited",
+        ));
+    };
+    let edit = pending.edit;
+    let mut active = gist::ActiveModel::from(row);
+    active.title = Set(edit.title);
+    active.description = Set(edit.description);
+    active.visibility = Set(edit.visibility.text().into());
+    active.topics = Set(serde_json::to_value(edit.topics)?);
+    if let Some(archived) = edit.archived {
+        active.archived = Set(archived);
+    }
+    active.expires_at = Set(edit.expires_at);
+    active.pending = Set(None);
+    projection(&mut active, revision, &files, &binary);
+    Ok(active.update(&app.db).await?)
+}
+
+fn projection(
+    active: &mut gist::ActiveModel,
+    revision: String,
+    files: &BTreeMap<String, String>,
+    binary: &[String],
+) {
+    let mut search = String::new();
+    let binary_only = binary.iter().map(|name| (name.as_str(), ""));
+    for (name, content) in files
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .chain(binary_only)
+    {
+        for part in [name, "\n", content, "\n"] {
+            let space = SEARCH_BYTES.saturating_sub(search.len());
+            let mut end = space.min(part.len());
+            while !part.is_char_boundary(end) {
+                end -= 1;
+            }
+            search.push_str(&part[..end]);
+        }
+        if search.len() + 4 >= SEARCH_BYTES {
+            break;
+        }
+    }
+    let (name, preview) = files.first_key_value().map_or(
+        (binary.first().map_or("", String::as_str), ""),
+        |(name, text)| (name.as_str(), text.as_str()),
+    );
+    active.revision = Set(Some(revision));
+    active.file_count = Set(i32::try_from(files.len() + binary.len()).unwrap_or(i32::MAX));
+    active.preview_filename = Set(name.into());
+    active.preview = Set(preview.chars().take(900).collect());
+    active.search_text = Set(search);
+    let timestamp = chrono::Utc::now();
+    let previous = active.updated_at.as_ref();
+    let next = chrono::DateTime::parse_from_rfc3339(previous)
+        .ok()
+        .map(|value| value.with_timezone(&chrono::Utc) + chrono::Duration::milliseconds(1))
+        .map_or(timestamp, |minimum| timestamp.max(minimum));
+    active.updated_at = Set(next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+}
+
+pub(crate) async fn refresh_locked(app: &App, row: gist::Model) -> Result<gist::Model> {
+    if row.pending.is_some() {
+        return finish(app, row).await;
+    }
+    project_head(app, row).await
+}
+
+async fn project_head(app: &App, row: gist::Model) -> Result<gist::Model> {
+    let id = row.id.clone();
+    let expected = row.revision.clone();
+    let refreshed = git_call(app, move |git| {
+        let head = git.head(&id)?;
+        if expected.as_ref() == Some(&head) {
+            return Ok(None);
+        }
+        let (files, binary) = git.view_files(&id, Some(&head))?;
+        Ok(Some((head, files, binary)))
+    })
+    .await?;
+    if let Some((head, files, binary)) = refreshed {
+        let mut active = gist::ActiveModel::from(row);
+        projection(&mut active, head, &files, &binary);
+        return Ok(active.update(&app.db).await?);
+    }
+    Ok(row)
+}
+
+pub(crate) async fn reconcile(app: &App) -> Result<usize> {
+    let _guard = app.writer.lock().await;
+    let rows = gist::Entity::find().all(&app.db).await?;
+    let count = rows.len();
+    for row in rows {
+        if row.deleted_at.is_some() {
+            let id = row.id;
+            if git_call(app, move |git| git.remove(&id)).await.is_err() {
+                tracing::warn!("unable to remove a tombstoned Git repository");
+            }
+        } else if row.revision.is_none() && row.pending.is_none() {
+            if let Err(error) = crate::transport::refresh(app, row).await {
+                tracing::debug!(?error, "empty Git repository was not published");
+            }
+        } else {
+            let id = row.id.clone();
+            if refresh_locked(app, row).await.is_err() {
+                tracing::warn!(gist = %id, "repository needs reconciliation");
+            }
+        }
+    }
+    Ok(count)
+}
+
+async fn remove(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let user = auth::require(&app, &headers).await?;
+    let _guard = app.writer.lock().await;
+    let row = model(&app, &id).await?;
+    if !user.admin {
+        can_write(&user, &row)?;
+    }
+    user.allow("write")?;
+    let tx = app.db.begin().await?;
+    tombstone(&tx, row).await?;
+    tx.commit().await?;
+    let _ = git_call(&app, move |git| git.remove(&id)).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn tombstone<C: sea_orm::ConnectionTrait>(db: &C, row: gist::Model) -> Result<()> {
+    let id = row.id.clone();
+    let mut active = gist::ActiveModel::from(row);
+    active.deleted_at = Set(Some(db::now()));
+    active.pending = Set(None);
+    active.preview = Set(String::new());
+    active.preview_filename = Set(String::new());
+    active.description = Set(String::new());
+    active.title = Set(String::new());
+    active.topics = Set(json!([]));
+    active.search_text = Set(String::new());
+    active.update(db).await?;
+    comment::Entity::delete_many()
+        .filter(comment::Column::GistId.eq(&id))
+        .exec(db)
+        .await?;
+    star::Entity::delete_many()
+        .filter(star::Column::GistId.eq(&id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+async fn commits(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<crate::git::Revision>>> {
+    let user = auth::current(&app, &headers).await?;
+    active_row(&app, &id, user.as_ref()).await?;
+    Ok(Json(git_call(&app, move |git| git.history(&id)).await?))
+}
+
+fn check_revision(sha: &str) -> Result<()> {
+    if (7..=64).contains(&sha.len()) && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(Error::bad("Invalid revision"))
+    }
+}
+
+async fn revision(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, sha)): Path<(String, String)>,
+) -> Result<Json<Gist>> {
+    check_revision(&sha)?;
+    let user = auth::current(&app, &headers).await?;
+    let mut row = active_row(&app, &id, user.as_ref()).await?;
+    row.revision = Some(sha);
+    Ok(Json(full(&app, &headers, user.as_ref(), row).await?))
+}
+
+#[derive(Deserialize)]
+struct RawQuery {
+    revision: Option<String>,
+    download: Option<bool>,
+}
+
+async fn raw(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, file)): Path<(String, String)>,
+    Query(query): Query<RawQuery>,
+) -> Result<Response> {
+    raw_response(&app, &headers, id, file, query).await
+}
+
+async fn raw_compat(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, revision, file)): Path<(String, String, String)>,
+) -> Result<Response> {
+    raw_response(
+        &app,
+        &headers,
+        id,
+        file,
+        RawQuery {
+            revision: (revision != "HEAD").then_some(revision),
+            download: None,
+        },
+    )
+    .await
+}
+
+async fn raw_response(
+    app: &App,
+    headers: &HeaderMap,
+    id: String,
+    file: String,
+    query: RawQuery,
+) -> Result<Response> {
+    let user = auth::current(app, headers).await?;
+    let row = active_row(app, &id, user.as_ref()).await?;
+    if let Some(sha) = query.revision.as_deref() {
+        check_revision(sha)?;
+    }
+    let revision = query.revision.or(row.revision);
+    let filename = file.rsplit('/').next().unwrap_or("snippet.txt").to_owned();
+    let bytes = git_call(app, move |git| git.read(&id, revision.as_deref(), &file))
+        .await
+        .map_err(|_| Error::missing())?;
+    let attachment = query.download.unwrap_or(false)
+        || std::str::from_utf8(&bytes).is_err()
+        || bytes.contains(&0);
+    binary_response(
+        bytes,
+        if attachment {
+            "application/octet-stream"
+        } else {
+            "text/plain; charset=utf-8"
+        },
+        attachment.then_some(&filename),
+    )
+}
+
+async fn archive(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<RawQuery>,
+) -> Result<Response> {
+    let user = auth::current(&app, &headers).await?;
+    let row = active_row(&app, &id, user.as_ref()).await?;
+    if let Some(sha) = query.revision.as_deref() {
+        check_revision(sha)?;
+    }
+    let revision = query.revision.or(row.revision);
+    let filename = format!("{id}.zip");
+    let bytes = git_call(&app, move |git| git.archive(&id, revision.as_deref())).await?;
+    binary_response(bytes, "application/zip", Some(&filename))
+}
+
+fn binary_response(
+    bytes: Vec<u8>,
+    content_type: &'static str,
+    filename: Option<&str>,
+) -> Result<Response> {
+    let mut response = Response::new(Body::from(bytes));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if let Some(filename) = filename {
+        let encoded =
+            percent_encoding::utf8_percent_encode(filename, percent_encoding::NON_ALPHANUMERIC);
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_str(&format!("attachment; filename*=UTF-8''{encoded}"))?,
+        );
+    }
+    Ok(response)
+}
+
+async fn status_star(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let user = auth::require(&app, &headers).await?;
+    active_row(&app, &id, Some(&user)).await?;
+    let value = star::Entity::find_by_id((id, user.id))
+        .one(&app.db)
+        .await?
+        .is_some();
+    Ok(Json(json!({"starred": value})))
+}
+
+async fn toggle_star(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let user = auth::require(&app, &headers).await?;
+    user.allow("write")?;
+    let _guard = app.writer.lock().await;
+    active_row(&app, &id, Some(&user)).await?;
+    let deleted = star::Entity::delete_by_id((id.clone(), user.id.clone()))
+        .exec(&app.db)
+        .await?;
+    let starred = deleted.rows_affected == 0;
+    if starred {
+        star::ActiveModel {
+            gist_id: Set(id),
+            account_id: Set(user.id),
+        }
+        .insert(&app.db)
+        .await?;
+    }
+    Ok(Json(json!({"starred": starred})))
+}
+
+async fn fork(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Gist>)> {
+    let user = auth::require(&app, &headers).await?;
+    let _guard = app.writer.lock().await;
+    let source = active_row(&app, &id, Some(&user)).await?;
+    let edit = Edit {
+        title: source.title,
+        description: source.description,
+        visibility: Visibility::parse(&source.visibility),
+        topics: serde_json::from_value(source.topics)?,
+        files: BTreeMap::new(),
+        message: String::new(),
+        archived: None,
+        revision: None,
+        version: None,
+        expires_at: None,
+    };
+    let row = create_locked(&app, &user, edit, Some(id), None).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(full(&app, &headers, Some(&user), row).await?),
+    ))
+}
+
+async fn forks(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Summary>>> {
+    let user = auth::current(&app, &headers).await?;
+    active_row(&app, &id, user.as_ref()).await?;
+    let rows = gist::Entity::find()
+        .filter(query_visible())
+        .filter(gist::Column::ForkOf.eq(id))
+        .filter(gist::Column::Visibility.eq("public"))
+        .all(&app.db)
+        .await?;
+    let mut response = Vec::with_capacity(rows.len());
+    for row in rows {
+        response.push(summary(&app, &headers, user.as_ref(), row).await?);
+    }
+    Ok(Json(response))
+}
+
+#[derive(Deserialize)]
+struct CommentInput {
+    body: String,
+}
+
+#[derive(Serialize)]
+struct Comment {
+    id: String,
+    body: String,
+    author: String,
+    created_at: String,
+}
+
+async fn present_comment(app: &App, comment: comment::Model) -> Result<Comment> {
+    let author = account::Entity::find_by_id(&comment.account_id)
+        .one(&app.db)
+        .await?
+        .map_or_else(|| "Deleted account".into(), |user| user.username);
+    Ok(Comment {
+        id: comment.id,
+        body: comment.body,
+        author,
+        created_at: comment.created_at,
+    })
+}
+
+async fn comment_gist(
+    app: &App,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<(gist::Model, Option<User>)> {
+    if !app.config.comments_enabled {
+        return Err(Error::missing());
+    }
+    let user = auth::current(app, headers).await?;
+    Ok((active_row(app, id, user.as_ref()).await?, user))
+}
+
+fn comment_body(input: CommentInput) -> Result<String> {
+    let body = input.body.trim();
+    if body.is_empty() || body.len() > 16_000 {
+        return Err(Error::bad("Use 1–16000 bytes for a comment"));
+    }
+    Ok(body.into())
+}
+
+async fn list_comments(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Comment>>> {
+    comment_gist(&app, &headers, &id).await?;
+    let rows = comment::Entity::find()
+        .filter(comment::Column::GistId.eq(id))
+        .order_by_asc(comment::Column::CreatedAt)
+        .all(&app.db)
+        .await?;
+    let mut response = Vec::with_capacity(rows.len());
+    for row in rows {
+        response.push(present_comment(&app, row).await?);
+    }
+    Ok(Json(response))
+}
+
+async fn write_comment(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<CommentInput>,
+) -> Result<(StatusCode, Json<Comment>)> {
+    let _guard = app.writer.lock().await;
+    let (gist, user) = comment_gist(&app, &headers, &id).await?;
+    let user = user.ok_or_else(Error::unauthenticated)?;
+    user.allow("write")?;
+    if gist.archived {
+        return Err(Error::conflict("This snippet is archived"));
+    }
+    let row = comment::ActiveModel {
+        id: Set(Uuid::new_v4().to_string()),
+        gist_id: Set(id),
+        account_id: Set(user.id),
+        body: Set(comment_body(input)?),
+        created_at: Set(db::now()),
+    }
+    .insert(&app.db)
+    .await?;
+    Ok((StatusCode::CREATED, Json(present_comment(&app, row).await?)))
+}
+
+async fn find_comment(app: &App, id: String, comment_id: String) -> Result<comment::Model> {
+    comment::Entity::find_by_id(comment_id)
+        .filter(comment::Column::GistId.eq(id))
+        .one(&app.db)
+        .await?
+        .ok_or_else(Error::missing)
+}
+
+async fn read_comment(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, comment_id)): Path<(String, String)>,
+) -> Result<Json<Comment>> {
+    comment_gist(&app, &headers, &id).await?;
+    Ok(Json(
+        present_comment(&app, find_comment(&app, id, comment_id).await?).await?,
+    ))
+}
+
+async fn edit_comment(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, comment_id)): Path<(String, String)>,
+    Json(input): Json<CommentInput>,
+) -> Result<Json<Comment>> {
+    let _guard = app.writer.lock().await;
+    let (gist, user) = comment_gist(&app, &headers, &id).await?;
+    let user = user.ok_or_else(Error::unauthenticated)?;
+    user.allow("write")?;
+    if gist.archived {
+        return Err(Error::conflict("This snippet is archived"));
+    }
+    let row = find_comment(&app, id, comment_id).await?;
+    if row.account_id != user.id {
+        return Err(Error::forbidden());
+    }
+    let mut row = comment::ActiveModel::from(row);
+    row.body = Set(comment_body(input)?);
+    Ok(Json(
+        present_comment(&app, row.update(&app.db).await?).await?,
+    ))
+}
+
+async fn delete_comment(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((id, comment_id)): Path<(String, String)>,
+) -> Result<StatusCode> {
+    let _guard = app.writer.lock().await;
+    let (gist, user) = comment_gist(&app, &headers, &id).await?;
+    let user = user.ok_or_else(Error::unauthenticated)?;
+    user.allow("write")?;
+    let row = find_comment(&app, id, comment_id).await?;
+    if row.account_id != user.id && gist.owner_id != user.id && !user.admin {
+        return Err(Error::forbidden());
+    }
+    comment::Entity::delete_by_id(row.id).exec(&app.db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn admin(app: &App, headers: &HeaderMap) -> Result<User> {
+    let user = auth::require(app, headers).await?;
+    user.session_only()?;
+    if !user.admin {
+        return Err(Error::forbidden());
+    }
+    Ok(user)
+}
+
+#[derive(Deserialize)]
+struct Registration {
+    open: bool,
+    require_login: Option<bool>,
+}
+
+async fn registration(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(registration): Json<Registration>,
+) -> Result<Json<Value>> {
+    admin(&app, &headers).await?;
+    let tx = app.db.begin().await?;
+    for (key, value) in [
+        ("registration_open", Some(registration.open)),
+        ("require_login", registration.require_login),
+    ] {
+        if let Some(value) = value {
+            let active = db::setting::ActiveModel {
+                key: Set(key.into()),
+                value: Set(value),
+            };
+            db::setting::Entity::insert(active)
+                .on_conflict(
+                    sea_orm::sea_query::OnConflict::column(db::setting::Column::Key)
+                        .update_column(db::setting::Column::Value)
+                        .to_owned(),
+                )
+                .exec(&tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(Json(
+        json!({"registration_open": registration.open, "require_login": registration.require_login}),
+    ))
+}
+
+async fn users(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec<User>>> {
+    admin(&app, &headers).await?;
+    Ok(Json(
+        account::Entity::find()
+            .order_by_asc(account::Column::Username)
+            .all(&app.db)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+    ))
+}
+
+async fn admin_gists(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec<Summary>>> {
+    let user = admin(&app, &headers).await?;
+    let rows = gist::Entity::find()
+        .filter(query_visible())
+        .order_by_desc(gist::Column::UpdatedAt)
+        .all(&app.db)
+        .await?;
+    let mut result = Vec::with_capacity(rows.len());
+    for row in rows {
+        result.push(summary(&app, &headers, Some(&user), row).await?);
+    }
+    Ok(Json(result))
+}
+
+async fn admin_reconcile(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {
+    admin(&app, &headers).await?;
+    Ok(Json(json!({"repositories": reconcile(&app).await?})))
+}

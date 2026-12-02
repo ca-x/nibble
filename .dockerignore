@@ -1,0 +1,12 @@
+**
+!Cargo.toml
+!Cargo.lock
+!rust/
+!rust/app/
+!rust/app/**
+!web/
+!web/**
+web/dist
+web/node_modules
+!docker/
+!docker/**

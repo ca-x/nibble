@@ -1,0 +1,6 @@
+manifest: lzc-manifest.yml
+deploy_params: lzc-deploy-params.yml
+icon: icon.png
+contentdir: deploy/lazycat
+pkgout: dist/lazycat
+buildscript: bash scripts/prepare-lazycat.sh

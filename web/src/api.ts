@@ -1,0 +1,100 @@
+export type User = { id: string | number; username: string; admin: boolean; email?: string; display_name?: string }
+export type Session = { user: User | null; registration_open: boolean; github_device_enabled: boolean; upload_enabled?: boolean; comments_enabled?: boolean; instance_name?: string; require_login?: boolean; oauth_providers?: { name: string; label: string }[] }
+export type Visibility = 'public' | 'unlisted' | 'private'
+export type Scope = 'mine' | 'public' | 'starred' | 'forked'
+
+export type GistSummary = {
+  id: string
+  title: string
+  description: string
+  visibility: Visibility
+  topics: string[]
+  owner: string
+  created_at: string
+  updated_at: string
+  archived: boolean
+  stars: number
+  forks: number
+  file_count: number
+  preview_filename?: string | null
+  preview?: string | null
+  starred: boolean
+  github_id?: string | null
+  revision?: string | null
+  version?: string | null
+  clone_url?: string | null
+  expires_at?: string | null
+  fork_of?: string | null
+  ssh_url?: string | null
+}
+
+export type Gist = GistSummary & { files: Record<string, string>; binary_files?: string[] }
+export type GistListing = { gists: GistSummary[]; total: number }
+export type GistInput = Pick<Gist, 'title' | 'description' | 'visibility' | 'topics' | 'files'> & {
+  revision?: string | null
+  version?: string | null
+  message?: string
+  archived?: boolean
+  expires_at?: string | null
+}
+export type Revision = { sha: string; message: string; author: string; date: string }
+export type Comment = { id: string | number; body: string; author: string; created_at: string }
+export type GitHubStatus = {
+  enabled: boolean
+  connected: boolean
+  username: string | null
+  auto_pull: boolean
+  interval_minutes: number
+  last_sync: string | null
+  error: string | null
+}
+export type DeviceCode = { user_code: string; verification_uri: string; interval: number; expires_in: number }
+export type DeviceStatus = { status: 'pending' | 'slow_down' | 'connected' | 'expired' | 'denied'; interval: number }
+export type PullResult = { imported: number; updated: number; conflicts: number; skipped?: number }
+export type Token = { id: string | number; name: string; created_at: string; token?: string; scope?: TokenScope }
+export type TokenScope = 'read' | 'write' | 'all'
+export type SshKey = { id: string | number; name: string; fingerprint?: string; created_at: string }
+
+export class ApiError extends Error {
+  status: number
+  detail: string | undefined
+
+  constructor(status: number, detail?: string) {
+    super(detail ?? `HTTP ${status}`)
+    this.status = status
+    this.detail = detail
+  }
+}
+
+type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: unknown; signal?: AbortSignal }
+
+export async function api<T>(path: string, { method = 'GET', body, signal }: Options = {}): Promise<T> {
+  const response = await fetch(`/api${path}`, {
+    method,
+    signal,
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!response.ok) {
+    const result = await response.json().catch(() => null)
+    const detail = result && (result.error || result.message)
+    throw new ApiError(response.status, typeof detail === 'string' ? detail : undefined)
+  }
+  if (response.status === 204 || response.headers.get('content-length') === '0') return undefined as T
+  const content = await response.text()
+  return content ? JSON.parse(content) as T : undefined as T
+}
+
+export function gistApi(id: string) {
+  return `/gists/${encodeURIComponent(id)}`
+}
+
+export function rawUrl(id: string, file: string, revision?: string) {
+  const filename = file.split('/').map(encodeURIComponent).join('/')
+  return `/api${gistApi(id)}/raw/${filename}${revision ? `?revision=${encodeURIComponent(revision)}` : ''}`
+}
+
+export function archiveUrl(id: string, revision?: string) {
+  return `/api${gistApi(id)}/archive${revision ? `?revision=${encodeURIComponent(revision)}` : ''}`
+}

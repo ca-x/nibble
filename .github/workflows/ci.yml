@@ -1,0 +1,39 @@
+name: Continuous integration
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web application
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Install Rust
+        run: rustup toolchain install 1.89.0 --profile minimal --component rustfmt,clippy
+      - name: Check formatting and lint
+        run: |
+          cargo +1.89.0 fmt --all -- --check
+          cargo +1.89.0 clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Run Rust tests
+        run: cargo +1.89.0 test --locked --workspace --all-features
+      - name: Check container entrypoint scripts
+        run: shellcheck docker/*.sh scripts/*.sh

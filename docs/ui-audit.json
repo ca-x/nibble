@@ -1,0 +1,141 @@
+{
+  "date": "2026-12-02",
+  "release": "v0.1.0",
+  "verdict": "pass",
+  "frontend_sha256": "3b86e0c96e7b890be925da1cafb0f1e8e1ef6ae36e14963a8ef123e9be1cc698",
+  "review": [
+    "Kumo Design",
+    "Gemini Frontend Design",
+    "Modern Web Guidance",
+    "Reframe",
+    "UI UX Pro Max",
+    "Unslop",
+    "Apple Human Interface Guidelines"
+  ],
+  "browser": "Chromium, production web assets served by Nibble",
+  "axe": "4.12.1",
+  "screens": [
+    {
+      "name": "desktop-library",
+      "width": 1440,
+      "height": 900,
+      "language": "en",
+      "theme": "light",
+      "violations": 0,
+      "horizontal_overflow_px": 0
+    },
+    {
+      "name": "desktop-settings",
+      "width": 1440,
+      "height": 900,
+      "language": "en",
+      "theme": "dark",
+      "violations": 0,
+      "horizontal_overflow_px": 0
+    },
+    {
+      "name": "mobile-library",
+      "width": 390,
+      "height": 844,
+      "language": "en",
+      "theme": "light",
+      "violations": 0,
+      "horizontal_overflow_px": 0
+    },
+    {
+      "name": "mobile-gist",
+      "width": 390,
+      "height": 844,
+      "language": "en",
+      "theme": "dark",
+      "violations": 0,
+      "horizontal_overflow_px": 0
+    },
+    {
+      "name": "mobile-settings",
+      "width": 390,
+      "height": 844,
+      "language": "zh-CN",
+      "theme": "light",
+      "violations": 0,
+      "horizontal_overflow_px": 0
+    },
+    {
+      "name": "desktop-editor",
+      "width": 1440,
+      "height": 900,
+      "language": "en",
+      "theme": "light",
+      "violations": 0,
+      "horizontal_overflow_px": 0
+    },
+    {
+      "name": "mobile-editor",
+      "width": 390,
+      "height": 844,
+      "language": "en",
+      "theme": "dark",
+      "violations": 0,
+      "horizontal_overflow_px": 0
+    },
+    {
+      "name": "compact-gist",
+      "width": 320,
+      "height": 740,
+      "language": "en",
+      "theme": "light",
+      "violations": 0,
+      "horizontal_overflow_px": 0
+    },
+    {
+      "name": "landscape-settings",
+      "width": 844,
+      "height": 390,
+      "language": "en",
+      "theme": "dark",
+      "violations": 0,
+      "horizontal_overflow_px": 0
+    },
+    {
+      "name": "mobile-github",
+      "width": 390,
+      "height": 844,
+      "language": "zh-CN",
+      "theme": "light",
+      "violations": 0,
+      "horizontal_overflow_px": 0
+    },
+    {
+      "name": "mobile-new",
+      "width": 390,
+      "height": 844,
+      "language": "en",
+      "theme": "dark",
+      "violations": 0,
+      "horizontal_overflow_px": 0
+    }
+  ],
+  "verified_interactions": [
+    "Skip to content and focus search by keyboard",
+    "Use account menu and editor preferences switch",
+    "Keep focus inside confirmation dialog and restore it to More actions on Escape",
+    "Indent with Tab and leave the editor with Escape followed by Tab",
+    "Create snippet.md, preview Markdown with a highlighted code block, save and delete the snippet"
+  ],
+  "manual_contrast": {
+    "light": {
+      "editor": 5.85,
+      "primary": 8.03,
+      "selected": 5.85
+    },
+    "dark": {
+      "editor": 8.09,
+      "primary": 6.69,
+      "selected": 5.96
+    }
+  },
+  "shiki_minimum_contrast": {
+    "light": 4.62,
+    "dark": 7.03
+  }
+}

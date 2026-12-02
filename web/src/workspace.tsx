@@ -1,0 +1,352 @@
+import { DropdownMenu } from '@cloudflare/kumo/components/dropdown'
+import { Button } from '@cloudflare/kumo/components/button'
+import { Archive, ArrowLeft, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Code2, Download, FileCode2, GitCommitHorizontal, GitFork, History, LibraryBig, Link2, MessageSquare, MoreHorizontal, Pencil, Plus, Search, Star, Trash2, VideoOff } from 'lucide-react'
+import { useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { api, archiveUrl, gistApi } from './api'
+import type { Comment, Gist, GistListing, GistSummary, GitHubStatus, Revision, Scope, Session } from './api'
+import { BinaryPanel, FilePanel, filenameLanguage } from './files'
+import { usePreferences } from './preferences'
+import type { Message } from './preferences'
+import { ButtonLink, Avatar, ConfirmDialog, copyText, downloadFile, Empty, ErrorNote, Loading, Notice, useResource, VisibilityLabel } from './ui'
+import type { ConfirmAction } from './ui'
+
+export const scopeLabels = { mine: 'my', public: 'explore', starred: 'starred', forked: 'forked' } as const
+const defaultCount = 24
+
+type Order = 'recent' | 'oldest' | 'name'
+
+export function libraryScope(scope: string | null | undefined, session: Session | undefined): Scope {
+  return scope === 'mine' || scope === 'public' || scope === 'starred' || scope === 'forked'
+    ? scope
+    : session?.user ? 'mine' : 'public'
+}
+
+function SnippetRow({ gist, href, selected }: { gist: GistSummary; href: string; selected: boolean }) {
+  const { t, date } = usePreferences()
+  const language = filenameLanguage(gist.preview_filename)
+  return <Link className={`snippet-row${selected ? ' selected' : ''}`} to={href} aria-current={selected ? 'page' : undefined}>
+    <div className="snippet-title"><FileCode2 size={17} aria-hidden="true" /><span>{gist.title}</span></div>
+    <p>{gist.description || gist.preview_filename || gist.owner}</p>
+    <div className="snippet-meta">
+      {language ? <span><i className={`language-dot language-dot--${language.color}`} aria-hidden="true" />{language.name}</span> : <span>{gist.owner}</span>}
+      <time dateTime={gist.updated_at}>{date(gist.updated_at)}</time>
+      {gist.archived && <Archive size={14} aria-label={t('archived')} />}
+    </div>
+  </Link>
+}
+
+export function Library({ session }: { session: Session | undefined }) {
+  const { t, lang } = usePreferences()
+  const { id, scope: routeScope } = useParams()
+  const [search, setSearch] = useSearchParams()
+  const order = (search.get('sort') || 'recent') as Order
+  const scope = libraryScope(routeScope ?? search.get('scope'), session)
+  const query = search.get('q')?.trim() || ''
+  const topic = search.get('topic') || ''
+  const owner = search.get('owner') || ''
+  const page = Math.max(1, Number.parseInt(search.get('page') || '1', 10) || 1)
+  const filters = new URLSearchParams({ scope, page: page.toString() })
+  if (query) filters.set('query', query)
+  if (topic) filters.set('topic', topic)
+  if (owner) filters.set('owner', owner)
+  if (order !== 'recent') filters.set('sort', order)
+  const list = useResource<GistListing>(`/gists?${filters}`)
+  const listData = list.data?.gists ?? []
+  const emptyMessage = scope === 'mine' ? 'noMyHelp' : scope === 'starred' ? 'noStarsHelp' : scope === 'forked' ? 'noForksHelp' : 'noPublicHelp'
+  const ListHeading = id ? 'h2' : 'h1'
+  const listQuery = new URLSearchParams(search)
+  listQuery.delete('scope')
+  listQuery.delete('tab')
+  listQuery.delete('revision')
+  const gotoList = `/library/${scope}${listQuery.size ? `?${listQuery}` : ''}`
+  const detailQuery = new URLSearchParams(listQuery)
+  detailQuery.set('scope', scope)
+  const topics = [...new Set([...(topic ? [topic] : []), ...(list.data?.gists ?? []).flatMap(gist => gist.topics)])].sort((a, b) => a.localeCompare(b))
+
+  function setFilter(key: 'page' | 'topic' | 'sort', value: string) {
+    const next = new URLSearchParams(search)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    if (key !== 'page') next.delete('page')
+    setSearch(next)
+  }
+
+  return <div className={`library${id ? ' library-open' : ''}`}>
+    <section className="library-list" aria-labelledby="list-title">
+      <div className="list-head">
+        <ListHeading id="list-title">{t(scopeLabels[scope])}</ListHeading>
+        {list.data && <span className="list-count">{list.data.total.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en')}</span>}
+      </div>
+      <div className="list-filters">
+        <label className="filter-select">
+          <span className="sr-only">{t('sort')}</span>
+          <select value={order} onChange={event => setFilter('sort', event.target.value === 'recent' ? '' : event.target.value)}>
+            <option value="recent">{t('newest')}</option><option value="oldest">{t('oldest')}</option><option value="name">{t('nameSort')}</option>
+          </select>
+          <ChevronDown size={14} aria-hidden="true" />
+        </label>
+        {topics.length > 0 && <label className="filter-select">
+          <span className="sr-only">{t('topics')}</span>
+          <select value={topic} onChange={event => setFilter('topic', event.target.value)}>
+            <option value="">{t('allTopics')}</option>{topics.map(label => <option key={label} value={label}>{label}</option>)}
+          </select>
+          <ChevronDown size={14} aria-hidden="true" />
+        </label>}
+      </div>
+      {owner && <p className="search-label">{t('ownerSnippets')} {owner}</p>}
+      {query && <p className="search-label"><Search size={14} aria-hidden="true" /> {query}</p>}
+      {list.error != null && <ErrorNote error={list.error} retry={list.refresh} />}
+      {list.loading && !list.data && <Loading />}
+      {list.data && !listData.length && <Empty icon={query || topic ? <Search size={23} /> : <LibraryBig size={23} />} title={t(query || topic ? 'noSearch' : 'noSnippets')}>
+        <p>{t(query || topic ? 'noSearchHelp' : emptyMessage)}</p>
+        {scope === 'mine' && session?.user && !query && !topic && <ButtonLink variant="primary" className="button primary" to="/new"><Plus size={16} aria-hidden="true" />{t('new')}</ButtonLink>}
+      </Empty>}
+      {listData.length > 0 && <ul className="snippet-list">
+        {listData.map(gist => <li key={gist.id}><SnippetRow gist={gist} href={`/gists/${encodeURIComponent(gist.id)}?${detailQuery}`} selected={id === gist.id} /></li>)}
+      </ul>}
+      {list.data && (page > 1 || list.data.total > defaultCount) && <nav className="pagination" aria-label={t('library')}>
+        <Button variant="ghost" shape="square" className="icon-button" title={t('previous')} aria-label={t('previous')} onClick={() => setFilter('page', String(page - 1))} disabled={page <= 1}><ChevronLeft size={18} aria-hidden="true" /></Button>
+        <span>{page}</span>
+        <Button variant="ghost" shape="square" className="icon-button" title={t('next')} aria-label={t('next')} onClick={() => setFilter('page', String(page + 1))} disabled={list.data.total <= page * defaultCount}><ChevronRight size={18} aria-hidden="true" /></Button>
+      </nav>}
+    </section>
+    <section className="library-detail" aria-label={t('files')}>
+      {id ? <SnippetDetail key={id} id={id} session={session} back={gotoList} reloadList={list.refresh} /> : <Empty icon={<Code2 size={30} />} title={t('selectSnippet')}><p>{t('selectHelp')}</p></Empty>}
+    </section>
+  </div>
+}
+
+function tabName(value: string | null): 'files' | 'history' | 'discussion' {
+  return value === 'history' || value === 'discussion' ? value : 'files'
+}
+
+function SnippetDetail({ id, session, back, reloadList }: { id: string; session: Session | undefined; back: string; reloadList: () => void }) {
+  const { t, time } = usePreferences()
+  const [search, setSearch] = useSearchParams()
+  const navigate = useNavigate()
+  const [notice, setNotice] = useState<Message>()
+  const [error, setError] = useState<unknown>()
+  const [saving, setSaving] = useState(false)
+  const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
+  const more = useRef<HTMLButtonElement>(null)
+  const requestedTab = tabName(search.get('tab'))
+  const tab = requestedTab === 'discussion' && session?.comments_enabled === false ? 'files' : requestedTab
+  const revision = search.get('revision') || undefined
+  const path = gistApi(id)
+  const current = useResource<Gist>(path)
+  const older = useResource<Gist>(revision ? `${path}/revisions/${encodeURIComponent(revision)}` : null)
+  const view = revision ? older : current
+  const gist = current.data
+  const owned = Boolean(gist && session?.user?.username === gist.owner)
+  const containsBinary = Boolean(gist?.binary_files?.length)
+  const canPublish = Boolean(owned && !containsBinary && session?.github_device_enabled && gist && gist.visibility !== 'private'
+    && Object.keys(gist.files).every(filename => !filename.includes('/')))
+  const github = useResource<GitHubStatus>(canPublish ? '/github' : null)
+
+  function openTab(nextTab: 'files' | 'history' | 'discussion', ref?: string) {
+    const next = new URLSearchParams(search)
+    if (nextTab === 'files') next.delete('tab')
+    else next.set('tab', nextTab)
+    if (ref) next.set('revision', ref)
+    else next.delete('revision')
+    setNotice(undefined)
+    setSearch(next)
+  }
+
+  async function action(work: () => Promise<void>) {
+    if (saving) return
+    setSaving(true)
+    setError(undefined)
+    setNotice(undefined)
+    try { await work() } catch (failure) { setError(failure) } finally { setSaving(false) }
+  }
+
+  const link = `${location.origin}/gists/${encodeURIComponent(id)}`
+  const signup = `/signin?next=${encodeURIComponent(location.pathname + location.search)}`
+  if (!gist) return <div className="detail-screen">
+    <ButtonLink variant="ghost" className="button subtle mobile-return" to={back}><ArrowLeft size={17} aria-hidden="true" />{t('back')}</ButtonLink>
+    {current.error != null ? <ErrorNote error={current.error} retry={current.refresh} /> : <Loading />}
+  </div>
+  const canManage = owned || session?.user?.admin
+  const object = view.data
+  const tabs = ([{ name: 'files', icon: FileCode2 }, { name: 'history', icon: History }, { name: 'discussion', icon: MessageSquare }] as const).filter(entry => entry.name !== 'discussion' || session?.comments_enabled !== false)
+
+  function scheduleArchive() {
+    const run = async () => {
+      const result = await api<Gist>(path, { method: 'PATCH', body: { ...gist, archived: !gist!.archived } })
+      current.setData(result)
+      reloadList()
+      setNotice('saved')
+    }
+    if (gist!.archived) void action(run)
+    else setConfirm({ title: t('archiveQuestion'), body: t('archiveHelp'), label: t('archive'), action: run })
+  }
+
+  function pushGitHub() {
+    setConfirm({ title: t('pushQuestion'), label: t('push'), body: t(gist!.visibility === 'public' ? 'pushHelp' : 'pushUnlistedHelp'), action: async () => {
+      current.setData(await api<Gist>(`${path}/github/push`, { method: 'POST' }))
+      reloadList()
+      setNotice('pushed')
+    } })
+  }
+
+  return <article className="detail-screen">
+    <ButtonLink variant="ghost" className="button subtle mobile-return" to={back}><ArrowLeft size={17} aria-hidden="true" />{t('back')}</ButtonLink>
+    <header className="detail-head">
+      <div className="detail-main">
+        <div className="detail-owner"><Avatar name={gist.owner} small /> <Link to={`/library/public?owner=${encodeURIComponent(gist.owner)}`}>{gist.owner}</Link></div>
+        <h1>{gist.title}</h1>
+        {gist.description && <p className="detail-description">{gist.description}</p>}
+      </div>
+      <div className="detail-actions">
+        {canManage && !gist.archived && !containsBinary && <ButtonLink className="button" to={`/gists/${encodeURIComponent(id)}/edit`}><Pencil size={16} aria-hidden="true" />{t('edit')}</ButtonLink>}
+        {session?.user ? <Button className="button" type="button" aria-pressed={gist.starred} disabled={saving} onClick={() => void action(async () => {
+          const { starred } = await api<{ starred: boolean }>(`${path}/star`, { method: 'PUT' })
+          current.setData({ ...gist, starred, stars: Math.max(0, gist.stars + (starred ? 1 : -1)) })
+          reloadList()
+        })}><Star aria-hidden="true" size={16} className={gist.starred ? 'starred' : undefined} />{t(gist.starred ? 'unstar' : 'star')}<span className="action-count">{gist.stars}</span></Button>
+          : <ButtonLink className="button" to={signup}><Star size={16} aria-hidden="true" />{t('star')}<span className="action-count">{gist.stars}</span></ButtonLink>}
+        <DropdownMenu>
+          <DropdownMenu.Trigger render={<Button ref={more} shape="square" className="icon-button" aria-label={t('more')} />}><MoreHorizontal size={21} aria-hidden="true" /></DropdownMenu.Trigger>
+          <DropdownMenu.Content align="end" className="nibble-dropdown">
+            <DropdownMenu.Item onClick={() => void action(async () => { await copyText(link); setNotice('copied') })} icon={<Link2 size={16} aria-hidden="true" />}>{t('share')}</DropdownMenu.Item>
+            {gist.clone_url && <DropdownMenu.Item onClick={() => void action(async () => { await copyText(gist.clone_url!); setNotice('copied') })} icon={<Clipboard size={16} aria-hidden="true" />}>{t('clone')}</DropdownMenu.Item>}
+            {gist.ssh_url && <DropdownMenu.Item onClick={() => void action(async () => { await copyText(gist.ssh_url!); setNotice('copied') })} icon={<Clipboard size={16} aria-hidden="true" />}>{t('cloneSsh')}</DropdownMenu.Item>}
+            {gist.visibility !== 'private' && <DropdownMenu.Item onClick={() => void action(async () => {
+              await copyText(`<iframe src="${location.origin}/embed/${encodeURIComponent(id)}" title="Nibble snippet" width="100%" height="400" loading="lazy"></iframe>`)
+              setNotice('copied')
+            })} icon={<Code2 size={16} aria-hidden="true" />}>{t('copyEmbed')}</DropdownMenu.Item>}
+            <DropdownMenu.Item onClick={() => void action(() => downloadFile(archiveUrl(id, revision), `${gist.title.replace(/[^\p{L}\p{N}._-]/gu, '-') || id}.zip`))} icon={<Download size={16} aria-hidden="true" />}>{t('download')}</DropdownMenu.Item>
+            {session?.user && <DropdownMenu.Item disabled={saving} onClick={() => void action(async () => {
+              const fork = await api<Gist>(`${path}/forks`, { method: 'POST' })
+              navigate(`/gists/${encodeURIComponent(fork.id)}?scope=forked`)
+            })} icon={<GitFork size={16} aria-hidden="true" />}>{t('fork')}{gist.forks > 0 ? ` (${gist.forks})` : ''}</DropdownMenu.Item>}
+            {canPublish && (github.data?.connected
+              ? <DropdownMenu.Item onClick={pushGitHub} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('push')}</DropdownMenu.Item>
+              : !github.loading && <DropdownMenu.LinkItem render={<Link to="/settings/github" />} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('connect')}</DropdownMenu.LinkItem>)}
+            {canManage && !containsBinary && <DropdownMenu.Item onClick={scheduleArchive} icon={<Archive size={16} aria-hidden="true" />}>{t(gist.archived ? 'unarchive' : 'archive')}</DropdownMenu.Item>}
+            {canManage && <DropdownMenu.Item variant="danger" onClick={() => setConfirm({ title: t('deleteQuestion'), body: t('deleteHelp'), label: t('delete'), destroy: true, action: async () => {
+              await api<void>(path, { method: 'DELETE' })
+              reloadList()
+              navigate(back, { replace: true })
+            } })} icon={<Trash2 size={16} aria-hidden="true" />}>{t('delete')}</DropdownMenu.Item>}
+          </DropdownMenu.Content>
+        </DropdownMenu>
+      </div>
+    </header>
+    <div className="detail-meta">
+      <VisibilityLabel visibility={gist.visibility} archived={gist.archived} />
+      {gist.github_id && <a className="inline-action" href={`https://gist.github.com/${encodeURIComponent(gist.github_id)}`} target="_blank" rel="noreferrer">{t('github')}<ArrowUpRight size={14} aria-hidden="true" /></a>}
+      <time dateTime={gist.updated_at} title={time(gist.updated_at)}>{t('updated')} {time(gist.updated_at)}</time>
+      {gist.expires_at && <time dateTime={gist.expires_at}>{t('expires')} {time(gist.expires_at)}</time>}
+      {gist.fork_of && <Link className="inline-action" to={`/gists/${encodeURIComponent(gist.fork_of)}`}><GitFork size={14} aria-hidden="true" />{t('sourceSnippet')}</Link>}
+    </div>
+    {gist.topics.length > 0 && <ul className="topic-links" aria-label={t('topics')}>
+      {gist.topics.map(topic => <li key={topic}><Link to={`/library/${gist.visibility === 'public' ? 'public' : 'mine'}?topic=${encodeURIComponent(topic)}`}>{topic}</Link></li>)}
+    </ul>}
+    <nav className="detail-tabs" aria-label={gist.title}>
+      {tabs.map(({ name, icon: Icon }) => <button type="button" key={name} aria-current={tab === name ? 'page' : undefined} className={tab === name ? 'active' : ''} onClick={() => openTab(name)}><Icon size={17} aria-hidden="true" /><span>{t(name)}</span>{name === 'files' && <span className="tab-count">{gist.file_count}</span>}</button>)}
+    </nav>
+    <div className="tab-content">
+      {notice && <Notice close={() => setNotice(undefined)}>{t(notice)}</Notice>}
+      {error != null && <ErrorNote error={error} />}
+      {tab === 'history' ? <HistoryList id={id} select={ref => openTab('files', ref)} />
+        : tab === 'discussion' ? <Discussion id={id} session={session} archived={gist.archived} />
+          : <>
+            {revision && <Notice>{t('viewedRevision')} <code>{revision.slice(0, 12)}</code> <button className="text-button" type="button" onClick={() => openTab('files')}>{t('currentRevision')}</button></Notice>}
+            {view.error != null && <ErrorNote error={view.error} retry={view.refresh} />}
+            {view.loading && !object && <Loading />}
+            {object && Object.entries(object.files).map(([filename, content]) => <FilePanel key={`${revision || 'latest'}:${filename}`} id={id} filename={filename} content={content} revision={revision} />)}
+            {object?.binary_files?.map(filename => <BinaryPanel key={`${revision || 'latest'}:${filename}`} id={id} filename={filename} revision={revision} />)}
+          </>}
+    </div>
+    <ConfirmDialog confirm={confirm} dismiss={() => setConfirm(null)} restoreFocus={() => more.current?.focus()} />
+  </article>
+}
+
+function HistoryList({ id, select }: { id: string; select: (sha: string) => void }) {
+  const { t, time } = usePreferences()
+  const { data, error, loading, refresh } = useResource<Revision[]>(`${gistApi(id)}/commits`)
+  if (error != null) return <ErrorNote error={error} retry={refresh} />
+  if (loading || !data) return <Loading />
+  return data.length ? <ol className="revision-list">
+    {data.map(revision => <li key={revision.sha}><GitCommitHorizontal size={21} aria-hidden="true" /><div><div>{revision.message}</div><small>{revision.author} · <time dateTime={revision.date}>{time(revision.date)}</time></small></div><Button size="sm" className="button small" type="button" onClick={() => select(revision.sha)}><code>{revision.sha.slice(0, 8)}</code><ChevronRight size={14} aria-hidden="true" /></Button></li>)}
+  </ol> : <p className="quiet">{t('noRevisions')}</p>
+}
+
+function Discussion({ id, session, archived }: { id: string; session: Session | undefined; archived: boolean }) {
+  const { t, time } = usePreferences()
+  const path = `${gistApi(id)}/comments`
+  const entries = useResource<Comment[]>(path)
+  const [body, setBody] = useState('')
+  const [editing, setEditing] = useState<Comment['id'] | null>(null)
+  const [editingBody, setEditingBody] = useState('')
+  const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<unknown>()
+
+  async function save(event: FormEvent, commentId?: Comment['id']) {
+    event.preventDefault()
+    if (pending) return
+    const edit = commentId !== undefined
+    const text = (edit ? editingBody : body).trim()
+    if (!text) return
+    setPending(true)
+    setError(undefined)
+    try {
+      if (edit) {
+        await api<Comment>(`${path}/${encodeURIComponent(commentId)}`, { method: 'PATCH', body: { body: text } })
+        setEditing(null)
+      } else {
+        await api<Comment>(path, { method: 'POST', body: { body: text } })
+        setBody('')
+      }
+      entries.refresh()
+    } catch (failure) { setError(failure) } finally { setPending(false) }
+  }
+
+  return <section className="discussion" aria-label={t('discussion')}>
+    {entries.error != null && <ErrorNote error={entries.error} retry={entries.refresh} />}
+    {entries.loading && !entries.data && <Loading />}
+    {entries.data?.length === 0 && <p className="quiet">{t('noComments')}</p>}
+    {error != null && <ErrorNote error={error} />}
+    {entries.data?.map(comment => <article className="comment" key={comment.id}>
+      <div className="comment-header"><Avatar name={comment.author} small /><strong>{comment.author}</strong><time dateTime={comment.created_at}>{time(comment.created_at)}</time></div>
+      {editing === comment.id ? <form onSubmit={event => void save(event, comment.id)}>
+        <label className="field"><span className="sr-only">{t('editComment')}</span><textarea value={editingBody} onChange={event => setEditingBody(event.target.value)} rows={3} required /> </label>
+        <div className="form-actions"><Button className="button" type="button" onClick={() => setEditing(null)}>{t('cancel')}</Button><Button variant="primary" type="submit" className="button primary" disabled={pending}>{t('save')}</Button></div>
+      </form> : <p className="comment-body">{comment.body}</p>}
+      {(session?.user?.username === comment.author || session?.user?.admin) && editing !== comment.id && <div className="comment-actions">
+        {!archived && <Button variant="ghost" size="sm" type="button" className="button subtle small" onClick={() => { setEditing(comment.id); setEditingBody(comment.body) }}><Pencil size={15} aria-hidden="true" />{t('edit')}</Button>}
+        <Button variant="secondary-destructive" size="sm" type="button" className="button subtle small danger-text" onClick={() => setConfirm({ title: t('deleteComment'), body: t('deletedComment'), label: t('delete'), destroy: true, action: async () => {
+          await api<void>(`${path}/${encodeURIComponent(comment.id)}`, { method: 'DELETE' })
+          entries.refresh()
+        } })}><Trash2 size={15} aria-hidden="true" />{t('delete')}</Button>
+      </div>}
+    </article>)}
+    {!archived && entries.error == null && <>
+      {session?.user ? <form className="comment-form" onSubmit={event => void save(event)}>
+        <label className="field"><span>{t('writeComment')}</span><textarea value={body} onChange={event => setBody(event.target.value)} rows={4} required /></label>
+        <div className="form-actions"><Button variant="primary" type="submit" className="button primary" disabled={pending || !body.trim()}>{t('postComment')}</Button></div>
+      </form> : <ButtonLink className="button" to={`/signin?next=${encodeURIComponent(location.pathname + location.search)}`}>{t('signIn')}</ButtonLink>}
+    </>}
+    <ConfirmDialog confirm={confirm} dismiss={() => setConfirm(null)} />
+  </section>
+}
+
+export function Embed() {
+  const { id } = useParams()
+  const { t } = usePreferences()
+  const view = useResource<Gist>(id ? gistApi(id) : null)
+  if (view.error != null) return <ErrorNote error={view.error} retry={view.refresh} />
+  if (!view.data) return <Loading />
+  const gist = view.data
+  if (gist.visibility === 'private') return <Empty icon={<VideoOff size={24} />} title={t('notFound')} />
+  return <main className="embed">
+    <header><Link to={`/gists/${encodeURIComponent(gist.id)}`} target="_blank" rel="noreferrer"><Code2 size={18} aria-hidden="true" />{gist.title}<ArrowUpRight size={16} aria-hidden="true" /></Link></header>
+    {Object.entries(gist.files).map(([filename, content]) => <FilePanel key={filename} id={gist.id} filename={filename} content={content} embedded />)}
+    {gist.binary_files?.map(filename => <BinaryPanel key={filename} id={gist.id} filename={filename} embedded />)}
+  </main>
+}

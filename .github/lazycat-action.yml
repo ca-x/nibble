@@ -1,0 +1,66 @@
+version: 1
+
+project:
+  root: .
+  build_config: lzc-build.yml
+  package_file: package.yml
+  output: dist/lazycat/nibble.lpk
+  target_arch: amd64
+
+update:
+  strategy: publish
+  allow_downgrade: false
+  version_source:
+    type: image
+    image: nibble
+
+build:
+  run_buildscript: true
+
+release:
+  cleanup:
+    enabled: true
+    keep_latest: 1000
+  use_github_release_notes: true
+  store_changelog_format: plain
+  changelog_template: "{{if .ReleaseNotes}}{{.ReleaseNotes}}{{else}}Release {{.Version}}{{end}}"
+
+images:
+  - id: nibble
+    target: service
+    service: nibble
+    source: ghcr.io/ca-x/nibble
+    channel: stable
+    sort: semver
+    # The first dual-store rollout is tied to the exact image tested on a device.
+    tag_regex: '^v0\.1\.0$'
+    delivery:
+      mode: lazycat
+
+stores:
+  official:
+    enabled: true
+    create_if_missing: true
+    continue_if_newer_version: false
+    skip_if_version_exists: true
+    application:
+      language: zh
+      name: Nibble
+      brief: 用 Git 保存、搜索和分享代码片段。
+      description: 自托管的代码片段库。支持版本历史、主题标签和权限设置，可以从 GitHub Gist 拉取片段，也可以将本地片段推送到 GitHub。
+      keywords: Git,代码片段,Gist
+      source: https://github.com/ca-x/nibble
+      source_author: ca-x
+      support_pc: true
+      support_mobile: true
+      screenshot_pc_files:
+        - docs/screenshots/desktop-library.png
+        - docs/screenshots/desktop-settings.png
+      screenshot_mobile_files:
+        - docs/screenshots/mobile-library.png
+        - docs/screenshots/mobile-gist.png
+        - docs/screenshots/mobile-settings.png
+  private:
+    enabled: true
+    skip_if_version_exists: true
+    resolve_by_name: false

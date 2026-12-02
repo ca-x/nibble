@@ -1,0 +1,17 @@
+params:
+  - id: github_device_client_id
+    type: string
+    name: GitHub OAuth client ID
+    description: Optional client ID of a GitHub OAuth App with Device Flow enabled. Leave blank to disable GitHub Gist sync.
+    optional: true
+    default_value: ''
+
+locales:
+  zh:
+    github_device_client_id:
+      name: GitHub OAuth Client ID
+      description: 填写已启用 Device Flow 的 GitHub OAuth App Client ID。留空时关闭 GitHub Gist 同步。
+  en:
+    github_device_client_id:
+      name: GitHub OAuth client ID
+      description: Optional client ID of a GitHub OAuth App with Device Flow enabled. Leave blank to disable GitHub Gist sync.

@@ -1,0 +1,147 @@
+import { defaultKeymap, history, historyKeymap, indentMore } from '@codemirror/commands'
+import { bracketMatching, defaultHighlightStyle, HighlightStyle, indentOnInput, indentUnit, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
+import { languages } from '@codemirror/language-data'
+import { Annotation, Compartment, EditorState, Transaction } from '@codemirror/state'
+import { EditorView, keymap, lineNumbers } from '@codemirror/view'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react'
+import './code-editor.css'
+
+type CodeEditorProps = {
+  value: string
+  filename: string
+  indent: '2' | '4' | 'tab'
+  showLineNumbers: boolean
+  label: string
+  scrollLabel: string
+  helpId: string
+  onChange: (value: string) => void
+}
+
+const settings = new Compartment()
+const syntax = new Compartment()
+const externalChange = Annotation.define<boolean>()
+
+const highlighting = HighlightStyle.define(defaultHighlightStyle.specs.map(spec => {
+  if (typeof spec.color !== 'string') return spec
+  const light = `color-mix(in oklch, ${spec.color} 75%, var(--ink))`
+  const dark = `color-mix(in oklch, ${spec.color} 30%, var(--ink))`
+  return { ...spec, color: `light-dark(${light}, ${dark})` }
+}))
+
+const editorExtensions = [
+  history(),
+  indentOnInput(),
+  bracketMatching(),
+  syntaxHighlighting(highlighting),
+  keymap.of([
+    {
+      key: 'Tab',
+      run(view) {
+        const { state } = view
+        if (!state.selection.main.empty) return indentMore(view)
+        view.dispatch(state.replaceSelection(state.facet(indentUnit)), { scrollIntoView: true, userEvent: 'input' })
+        return true
+      },
+    },
+    {
+      key: 'Escape',
+      run(view) {
+        view.setTabFocusMode(true)
+        return true
+      },
+    },
+    ...defaultKeymap,
+    ...historyKeymap,
+  ]),
+  EditorView.domEventHandlers({
+    focus(_event, view) {
+      view.setTabFocusMode(false)
+    },
+    // File drops bubble to EditForm so its UTF-8, binary and size checks still apply.
+    drop(event) {
+      return Boolean(event.dataTransfer?.files.length)
+    },
+  }),
+]
+
+export default function CodeEditor({ value, filename, indent, showLineNumbers, label, scrollLabel, helpId, onChange }: CodeEditorProps) {
+  const host = useRef<HTMLDivElement>(null)
+  const editor = useRef<EditorView>(null)
+  const reportChange = useEffectEvent(onChange)
+  const language = useMemo(() => {
+    const basename = filename.trim().split('/').at(-1) ?? ''
+    const lower = basename.toLowerCase()
+    return LanguageDescription.matchFilename(languages, basename)
+      ?? LanguageDescription.matchFilename(languages, lower)
+      ?? (lower.endsWith('.zsh') ? LanguageDescription.matchLanguageName(languages, 'zsh', false) : null)
+  }, [filename])
+
+  useLayoutEffect(() => {
+    if (!host.current) return
+    const view = new EditorView({
+      parent: host.current,
+      extensions: [
+        editorExtensions,
+        settings.of([]),
+        syntax.of([]),
+        EditorView.updateListener.of(update => {
+          if (update.docChanged && !update.transactions.some(transaction => transaction.annotation(externalChange))) {
+            reportChange(update.state.sliceDoc())
+          }
+        }),
+      ],
+    })
+    editor.current = view
+    return () => {
+      editor.current = null
+      view.destroy()
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const view = editor.current
+    if (!view) return
+    const text = view.state.toText(value)
+    if (!view.state.doc.eq(text)) {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: text },
+        annotations: [externalChange.of(true), Transaction.addToHistory.of(false)],
+      })
+    }
+  }, [value])
+
+  useLayoutEffect(() => {
+    const view = editor.current
+    if (!view) return
+    view.scrollDOM.tabIndex = 0
+    view.scrollDOM.setAttribute('role', 'region')
+    view.scrollDOM.setAttribute('aria-label', scrollLabel)
+    view.dispatch({ effects: settings.reconfigure([
+      indentUnit.of(indent === 'tab' ? '\t' : ' '.repeat(Number(indent))),
+      EditorState.tabSize.of(indent === 'tab' ? 4 : Number(indent)),
+      showLineNumbers ? lineNumbers() : [],
+      EditorView.contentAttributes.of({
+        'aria-label': label,
+        'aria-describedby': helpId,
+        autocapitalize: 'off',
+        autocorrect: 'off',
+        spellcheck: 'false',
+      }),
+    ]) })
+  }, [indent, showLineNumbers, label, scrollLabel, helpId])
+
+  useEffect(() => {
+    const view = editor.current
+    if (!view) return
+    view.dispatch({ effects: syntax.reconfigure(language?.support ?? []) })
+    if (!language || language.support) return
+
+    let active = true
+    void language.load().then(support => {
+      if (active) view.dispatch({ effects: syntax.reconfigure(support) })
+    }, () => { /* The text editor stays available if a language module fails to load. */ })
+    return () => { active = false }
+  }, [language])
+
+  return <div className="snippet-code-editor" ref={host} />
+}

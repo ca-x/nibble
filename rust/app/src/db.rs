@@ -1,0 +1,353 @@
+use anyhow::Result;
+use chrono::{SecondsFormat, Utc};
+use sea_orm::{
+    ConnectOptions, ConnectionTrait, Database, DatabaseConnection, EntityTrait, QueryOrder, Schema,
+    Set,
+};
+
+use crate::config::Config;
+
+mod schema_version {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "nibble_schema_versions")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub version: i32,
+        pub applied_at: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod account {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "accounts")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) id: String,
+        #[sea_orm(unique)]
+        pub(crate) username: String,
+        pub(crate) display_name: String,
+        pub(crate) email: String,
+        pub(crate) password_hash: String,
+        pub(crate) admin: bool,
+        pub(crate) created_at: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod oauth_identity {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "oauth_identities")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) id: String,
+        #[sea_orm(indexed)]
+        pub(crate) account_id: String,
+        #[sea_orm(column_type = "Text")]
+        pub(crate) issuer: String,
+        pub(crate) subject: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod session {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "sessions")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) digest: String,
+        #[sea_orm(indexed)]
+        pub(crate) account_id: String,
+        pub(crate) expires_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod access_token {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "access_tokens")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) id: String,
+        #[sea_orm(unique)]
+        pub(crate) digest: String,
+        #[sea_orm(indexed)]
+        pub(crate) account_id: String,
+        pub(crate) name: String,
+        pub(crate) scope: String,
+        pub(crate) created_at: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod ssh_key {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "ssh_keys")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) id: String,
+        #[sea_orm(indexed)]
+        pub(crate) account_id: String,
+        pub(crate) name: String,
+        #[sea_orm(column_type = "Text")]
+        pub(crate) key: String,
+        #[sea_orm(unique)]
+        pub(crate) fingerprint: String,
+        pub(crate) created_at: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod gist {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "gists")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) id: String,
+        #[sea_orm(indexed)]
+        pub(crate) owner_id: String,
+        #[sea_orm(indexed)]
+        pub(crate) visibility: String,
+        pub(crate) title: String,
+        #[sea_orm(column_type = "Text")]
+        pub(crate) description: String,
+        pub(crate) topics: Json,
+        pub(crate) archived: bool,
+        pub(crate) fork_of: Option<String>,
+        pub(crate) revision: Option<String>,
+        pub(crate) file_count: i32,
+        pub(crate) preview_filename: String,
+        #[sea_orm(column_type = "Text")]
+        pub(crate) preview: String,
+        #[sea_orm(column_type = "Text")]
+        pub(crate) search_text: String,
+        pub(crate) created_at: String,
+        #[sea_orm(indexed)]
+        pub(crate) updated_at: String,
+        pub(crate) expires_at: Option<String>,
+        pub(crate) deleted_at: Option<String>,
+        pub(crate) pending: Option<Json>,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod star {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "stars")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) gist_id: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) account_id: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod comment {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "comments")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) id: String,
+        #[sea_orm(indexed)]
+        pub(crate) gist_id: String,
+        pub(crate) account_id: String,
+        #[sea_orm(column_type = "Text")]
+        pub(crate) body: String,
+        pub(crate) created_at: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod github_account {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "github_connections")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) account_id: String,
+        pub(crate) github_user_id: String,
+        pub(crate) username: String,
+        pub(crate) credential: String,
+        pub(crate) auto_pull: bool,
+        pub(crate) interval_minutes: i32,
+        pub(crate) last_sync: Option<String>,
+        pub(crate) error: Option<String>,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod github_link {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "github_gist_links")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) account_id: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) github_user_id: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) github_id: String,
+        #[sea_orm(unique)]
+        pub(crate) gist_id: String,
+        pub(crate) local_digest: String,
+        pub(crate) remote_digest: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod github_push {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "github_pushes")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) gist_id: String,
+        pub(crate) account_id: String,
+        pub(crate) github_user_id: String,
+        pub(crate) local_digest: String,
+        pub(crate) created_at: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod setting {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "instance_settings")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub(crate) key: String,
+        pub(crate) value: bool,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) async fn connect(config: &Config) -> Result<DatabaseConnection> {
+    let sqlite = config.database_url.starts_with("sqlite:");
+    let mut opts = ConnectOptions::new(config.database_url.clone());
+    opts.max_connections(if sqlite { 1 } else { 8 })
+        .sqlx_logging(false);
+    let db = Database::connect(opts).await?;
+    if sqlite {
+        for command in [
+            format!("PRAGMA journal_mode = {}", config.sqlite_journal),
+            "PRAGMA busy_timeout = 5000".into(),
+            "PRAGMA synchronous = FULL".into(),
+        ] {
+            db.execute_unprepared(&command).await?;
+        }
+    }
+    migrate(&db).await?;
+    Ok(db)
+}
+
+pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
+    let backend = db.get_database_backend();
+    let schema = Schema::new(backend);
+    async fn table<E: EntityTrait>(
+        db: &DatabaseConnection,
+        schema: &Schema,
+        entity: E,
+    ) -> Result<()> {
+        let backend = db.get_database_backend();
+        let table = schema
+            .create_table_from_entity(entity)
+            .if_not_exists()
+            .to_owned();
+        db.execute(backend.build(&table)).await?;
+        for mut index in schema.create_index_from_entity(entity) {
+            if matches!(backend, sea_orm::DbBackend::MySql) {
+                match db.execute(backend.build(&index)).await {
+                    Err(error) if error.to_string().contains("Duplicate key name") => {}
+                    result => {
+                        result?;
+                    }
+                }
+            } else {
+                db.execute(backend.build(index.if_not_exists())).await?;
+            }
+        }
+        Ok(())
+    }
+    const VERSION: i32 = 2;
+    table(db, &schema, schema_version::Entity).await?;
+    let installed = schema_version::Entity::find()
+        .order_by_desc(schema_version::Column::Version)
+        .one(db)
+        .await?
+        .map_or(0, |row| row.version);
+    anyhow::ensure!(
+        installed <= VERSION,
+        "database schema {installed} is newer than Nibble supports ({VERSION})"
+    );
+    if installed == VERSION {
+        return Ok(());
+    }
+    if installed < 1 {
+        table(db, &schema, account::Entity).await?;
+        table(db, &schema, oauth_identity::Entity).await?;
+        table(db, &schema, session::Entity).await?;
+        table(db, &schema, access_token::Entity).await?;
+        table(db, &schema, ssh_key::Entity).await?;
+        table(db, &schema, gist::Entity).await?;
+        table(db, &schema, star::Entity).await?;
+        table(db, &schema, comment::Entity).await?;
+        table(db, &schema, github_account::Entity).await?;
+        table(db, &schema, github_link::Entity).await?;
+        table(db, &schema, github_push::Entity).await?;
+        table(db, &schema, setting::Entity).await?;
+    }
+    crate::totp::migrate(db).await?;
+    schema_version::Entity::insert(schema_version::ActiveModel {
+        version: Set(VERSION),
+        applied_at: Set(now()),
+    })
+    .on_conflict(
+        sea_orm::sea_query::OnConflict::column(schema_version::Column::Version)
+            .update_column(schema_version::Column::Version)
+            .to_owned(),
+    )
+    .exec(db)
+    .await?;
+    Ok(())
+}
+
+pub(crate) fn now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}

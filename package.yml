@@ -1,0 +1,18 @@
+package: community.lazycat.app.nibble
+version: 0.1.0
+name: Nibble
+description: Self-hosted Git snippets with optional GitHub Gist sync
+min_os_version: 1.5.0
+homepage: https://github.com/ca-x/nibble
+author: ca-x
+license: Apache-2.0
+locales:
+  zh:
+    name: Nibble
+    description: 自托管 Git 代码片段，支持同步 GitHub Gist。
+  en:
+    name: Nibble
+    description: Self-hosted Git snippets with optional GitHub Gist sync.
+permissions:
+  required:
+    - net.internet
