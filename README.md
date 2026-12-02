@@ -17,7 +17,7 @@ The history viewer opens a specific Git commit and offers downloads for its bina
   <img src="docs/screenshots/mobile-library.png" alt="Snippet library on mobile" width="216">
 </p>
 
-[Desktop settings](docs/screenshots/desktop-settings.png) · [Mobile snippet](docs/screenshots/mobile-gist.png) · [Mobile settings](docs/screenshots/mobile-settings.png)
+[Desktop editor](docs/screenshots/desktop-editor.png) · [Desktop settings](docs/screenshots/desktop-settings.png) · [Mobile snippet](docs/screenshots/mobile-gist.png) · [Mobile settings](docs/screenshots/mobile-settings.png)
 
 The screenshots are for the `v0.1.0` validation phase. Verify them against the release build before submitting the store listings.
 
@@ -119,23 +119,7 @@ cargo run -- --config docker/config.yml
 
 ## LazyCat
 
-The amd64 LazyCat package uses `community.lazycat.app.nibble` and the current LazyCat account for sign-in. It requires LazyCat OS 1.5 or later with browser and request inject support. Set the optional GitHub OAuth client ID during installation to enable Gist sync. Use a standalone installation for built-in Git SSH or for links reachable without a LazyCat account.
-
-### Publisher handoff
-
-1. Once the GitHub Release and image are ready, make the GHCR package public and check that the release tag is visible without signing in. The validation workflow checks the image's source revision and both Linux platforms. The first store rollout is pinned to `v0.1.0`.
-2. Run `bash scripts/prepare-lazycat.sh` and `lzc-cli project build -o /tmp/nibble-v0.1.0.lpk` from the repository root. Install the test package on an amd64 LazyCat device that can reach the public GHCR image. Confirm gateway sign-in and persistence after restarting. In the snippet editor, open files from the computer and from LazyCat. Download an individual file and a snippet ZIP, then save them locally and to a writable shared LazyCat directory. Verify that the shared-directory write uses `/__lazycat_file_bridge/` and the selector-provided `Owner` header. Review the linked store screenshots against this build. [LazyCat file picker documentation](https://developer.lazycat.cloud/lazycat-file-picker-auto-intercept)
-3. From `main`, dispatch `lazycat.yml` with `release-tag=v0.1.0`. `dry-run` defaults to on and inspects the plan. After the device checks, enable `device-verified` and turn off `dry-run` to copy the image to `registry.lazycat.cloud`, verify `community.lazycat.app.nibble-v0.1.0.lpk`, and submit the same package to the official and MiaoMiao stores. The official listing goes through review.
-4. For a later rollout, update the LazyCat workflow's accepted tag and the image filter in `.github/lazycat-action.yml` together, then repeat the device checks for that tag.
-
-| GitHub Actions secret | Purpose |
-| --- | --- |
-| `LZC_API_TOKEN` | LazyCat developer PAT for registry delivery and official submissions. |
-| `APPSTORE_URL` | MiaoMiao store URL. |
-| `APPSTORE_TOKEN` | MiaoMiao store publishing token. |
-| `LZC_API_HOST` | Optional developer API hostname override. |
-| `APP_ID` | Optional MiaoMiao application ID. Omit for exact package matching. |
-| `PRIVATE_STORE_GROUP_CODES` | Optional MiaoMiao access groups. |
+The amd64 LazyCat package is maintained in a separate repository. It uses your LazyCat account for sign-in and supports the LazyCat file picker. [Installation and store releases](https://github.com/lazycat-contrib/nibble-lzcapp)
 
 ## License
 

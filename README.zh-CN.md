@@ -17,7 +17,7 @@ Nibble 是自托管的 Git 代码片段库。可以在浏览器或 Git 客户端
   <img src="docs/screenshots/mobile-library.png" alt="移动端片段库" width="216">
 </p>
 
-[桌面端设置](docs/screenshots/desktop-settings.png) · [移动端片段](docs/screenshots/mobile-gist.png) · [移动端设置](docs/screenshots/mobile-settings.png)
+[桌面编辑器](docs/screenshots/desktop-editor.png) · [桌面端设置](docs/screenshots/desktop-settings.png) · [移动端片段](docs/screenshots/mobile-gist.png) · [移动端设置](docs/screenshots/mobile-settings.png)
 
 以上为 `v0.1.0` 验证阶段的截图，上架前请用发行版复核。
 
@@ -119,23 +119,7 @@ cargo run -- --config docker/config.yml
 
 ## 懒猫微服
 
-amd64 包的 ID 为 `community.lazycat.app.nibble`。打开应用后使用当前微服账号登录。需要支持 browser 和 request inject 的 LazyCat OS 1.5 或更高版本。安装时填写可选的 GitHub OAuth Client ID 即可启用 Gist 同步。需要使用内置 Git SSH 或分享无需微服账号的公开链接时，请使用独立部署。
-
-### 发布交接
-
-1. GitHub Release 和镜像就绪后，将 GHCR 包设为公开，确认未登录也能读取版本标签。验证工作流会检查镜像对应的 Git 提交和两种 Linux 架构。首次双商店发布固定使用 `v0.1.0`。
-2. 在仓库根目录运行 `bash scripts/prepare-lazycat.sh` 和 `lzc-cli project build -o /tmp/nibble-v0.1.0.lpk`。在可访问公开 GHCR 镜像的 amd64 微服安装测试包，确认网关登录、重启后的数据持久化，以及片段编辑器从本机和网盘选文件的流程。分别下载单文件与片段 ZIP，保存到本机和有写权限的共享网盘目录，确认共享目录写入经过 `/__lazycat_file_bridge/` 并携带选择器提供的 `Owner` 请求头。用这个版本复核上架截图。[懒猫文件选择器文档](https://developer.lazycat.cloud/lazycat-file-picker-auto-intercept)
-3. 在 `main` 手动运行 `lazycat.yml`，填写 `release-tag=v0.1.0`。`dry-run` 默认开启，可先检查发布计划。完成设备验证后，勾选 `device-verified` 并关闭 `dry-run`，工作流才会复制镜像到 `registry.lazycat.cloud`、验证 `community.lazycat.app.nibble-v0.1.0.lpk` 并将同一个包提交到官方商店和喵喵商店。官方商店需要审核。
-4. 后续发布时，同时更新 LazyCat 工作流允许的标签和 `.github/lazycat-action.yml` 中的镜像过滤规则，再用该标签重新完成设备验证。
-
-| GitHub Actions Secret | 用途 |
-| --- | --- |
-| `LZC_API_TOKEN` | LazyCat 开发者 PAT，用于复制镜像和提交官方商店。 |
-| `APPSTORE_URL` | 喵喵商店地址。 |
-| `APPSTORE_TOKEN` | 喵喵商店发布凭据。 |
-| `LZC_API_HOST` | 可选，覆盖 LazyCat 开发者 API 主机名。 |
-| `APP_ID` | 可选，指定喵喵应用 ID。缺省时按包 ID 匹配。 |
-| `PRIVATE_STORE_GROUP_CODES` | 可选，指定喵喵商店访问分组。 |
+amd64 安装包由独立仓库维护，支持微服账号登录和文件选择器。[安装与商店发布](https://github.com/lazycat-contrib/nibble-lzcapp)
 
 ## 许可证
 

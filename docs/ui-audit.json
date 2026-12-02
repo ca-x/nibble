@@ -2,7 +2,7 @@
   "date": "2026-12-02",
   "release": "v0.1.0",
   "verdict": "pass",
-  "frontend_sha256": "3b86e0c96e7b890be925da1cafb0f1e8e1ef6ae36e14963a8ef123e9be1cc698",
+  "frontend_sha256": "51f44fe62cc7a6625965241b7a08cb4eb16cea94c5389143b6dd0980275c784a",
   "review": [
     "Kumo Design",
     "Gemini Frontend Design",
@@ -137,5 +137,9 @@
   "shiki_minimum_contrast": {
     "light": 4.62,
     "dark": 7.03
+  },
+  "store_screenshots": {
+    "desktop": 3,
+    "mobile": 3
   }
 }
