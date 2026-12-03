@@ -19,7 +19,7 @@ The history viewer opens a specific Git commit and offers downloads for its bina
 
 [Desktop editor](docs/screenshots/desktop-editor.png) · [Desktop settings](docs/screenshots/desktop-settings.png) · [Mobile snippet](docs/screenshots/mobile-gist.png) · [Mobile settings](docs/screenshots/mobile-settings.png)
 
-The screenshots are for the `v0.1.0` validation phase. Verify them against the release build before submitting the store listings.
+The screenshots show `v0.1.0`.
 
 ## Run with Docker
 
@@ -117,9 +117,6 @@ cargo run -- --config docker/config.yml
 
 `cargo build --locked --release -p nibble` builds a release binary with the contents of `web/dist` embedded. Build a local image with `docker build -t nibble .` and smoke-test it with `scripts/test-container.sh nibble`. The tag workflow checks the tag against the Cargo version, publishes the linux/amd64 and linux/arm64 image, and attaches six binary archives and `SHA256SUMS` to the GitHub Release.
 
-## LazyCat
-
-The amd64 LazyCat package is maintained in a separate repository. It uses your LazyCat account for sign-in and supports the LazyCat file picker. [Installation and store releases](https://github.com/lazycat-contrib/nibble-lzcapp)
 
 ## License
 

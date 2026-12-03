@@ -19,7 +19,7 @@ Nibble 是自托管的 Git 代码片段库。可以在浏览器或 Git 客户端
 
 [桌面编辑器](docs/screenshots/desktop-editor.png) · [桌面端设置](docs/screenshots/desktop-settings.png) · [移动端片段](docs/screenshots/mobile-gist.png) · [移动端设置](docs/screenshots/mobile-settings.png)
 
-以上为 `v0.1.0` 验证阶段的截图，上架前请用发行版复核。
+以上截图来自 `v0.1.0`。
 
 ## 用 Docker 运行
 
@@ -117,9 +117,6 @@ cargo run -- --config docker/config.yml
 
 `cargo build --locked --release -p nibble` 会将 `web/dist` 内置到发行二进制中。可用 `docker build -t nibble .` 在本地构建镜像，再运行 `scripts/test-container.sh nibble`。标签工作流会核对 Cargo 版本、发布 linux/amd64 和 linux/arm64 镜像，并将六个二进制包与 `SHA256SUMS` 附到对应的 GitHub Release。
 
-## 懒猫微服
-
-amd64 安装包由独立仓库维护，支持微服账号登录和文件选择器。[安装与商店发布](https://github.com/lazycat-contrib/nibble-lzcapp)
 
 ## 许可证
 
