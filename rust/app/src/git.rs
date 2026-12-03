@@ -1,11 +1,26 @@
 //! Bare Git storage for snippets. All caller-provided file names stay in Git trees.
 
+#[path = "git/dumb.rs"]
+mod dumb;
+#[path = "git/history.rs"]
+mod history;
+#[path = "git/init_ticket.rs"]
+mod init_ticket;
+#[path = "git/push.rs"]
+mod push;
+#[path = "git/revision_diff.rs"]
+mod revision_diff;
 #[path = "git/transport.rs"]
 mod transport;
 
+pub(crate) use self::dumb::{DumbPayload, DumbResource};
+pub(crate) use self::history::{CommitDetail, Revision};
 pub(crate) use self::transport::{
     GitHttpOperation, GitHttpRequest, GitService, GitSshIo, parse_ssh_command,
 };
+
+pub(crate) use self::push::{PushContext, ReceivedPush, git_name};
+pub(crate) use self::revision_diff::RevisionDiff;
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -17,20 +32,9 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
-
 const DEFAULT_BRANCH: &str = "main";
 const NULL_OID: &str = "0000000000000000000000000000000000000000";
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
-
-/// An immutable revision on the repository's default branch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct Revision {
-    pub(crate) sha: String,
-    pub(crate) message: String,
-    pub(crate) author: String,
-    pub(crate) date: String,
-}
 
 /// Storage outcomes that the application can map to status codes and retries.
 #[derive(Debug, PartialEq, Eq)]
@@ -236,47 +240,6 @@ impl GitStore {
             repository_command(&repository, &["cat-file", "blob", &blob]),
             &[],
         )
-    }
-
-    /// Walks the default branch from newest to oldest with RFC 3339 author dates.
-    pub(crate) fn history(&self, id: &str) -> Result<Vec<Revision>> {
-        let _lock = self.lock_repo(id, RepoAccess::Read)?;
-        let repository = self.repository(id)?;
-        let Some(oid) = head_oid(&repository)? else {
-            return Ok(Vec::new());
-        };
-        let output = run_git(
-            repository_command(
-                &repository,
-                &["log", "-z", "--format=%H%x00%B%x00%an%x00%at", &oid],
-            ),
-            &[],
-        )?;
-        let fields: Vec<_> = output
-            .strip_suffix(b"\0")
-            .context("incomplete Git history")?
-            .split(|&byte| byte == 0)
-            .collect();
-        let (records, remainder) = fields.as_chunks::<4>();
-        ensure!(remainder.is_empty(), "invalid Git history record");
-        records
-            .iter()
-            .map(|[sha, message, author, timestamp]| {
-                Ok(Revision {
-                    sha: std::str::from_utf8(sha)?.to_owned(),
-                    message: String::from_utf8_lossy(message)
-                        .trim_end_matches('\n')
-                        .to_owned(),
-                    author: String::from_utf8_lossy(author).into_owned(),
-                    date: chrono::DateTime::from_timestamp(
-                        std::str::from_utf8(timestamp)?.parse()?,
-                        0,
-                    )
-                    .context("Git author date is out of range")?
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                })
-            })
-            .collect()
     }
 
     /// Builds a ZIP archive rooted at the selected revision's tree.

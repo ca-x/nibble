@@ -1,0 +1,124 @@
+.preview-source, .notebook-preview, .mermaid-preview {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.preview-note {
+  padding: .75rem 1rem;
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.notebook-preview {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notebook-cell {
+  min-inline-size: 0;
+  padding: 1rem;
+}
+
+.notebook-cell + .notebook-cell {
+  border-block-start: 1px solid var(--rule);
+}
+
+.notebook-cell > .markdown {
+  padding: .125rem 0;
+}
+
+.notebook-execution {
+  margin-block-end: .4rem;
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+.notebook-outputs {
+  display: grid;
+  min-inline-size: 0;
+  gap: .5rem;
+  margin-block-start: .75rem;
+  padding-inline-start: .65rem;
+  border-inline-start: 2px solid var(--limit);
+}
+
+.notebook-outputs > .preview-note {
+  padding: .25rem 0;
+}
+
+.preview-source > pre,
+.notebook-cell > pre,
+.notebook-output > pre {
+  margin: 0;
+  padding: .65rem .75rem;
+  overflow: auto;
+  border-radius: .5rem;
+  background: var(--code-gutter);
+  font-size: .8125rem;
+}
+
+.preview-source > pre {
+  margin: 0 1rem .85rem;
+}
+
+.notebook-output > img {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+  margin-block: .5rem;
+}
+
+.mermaid-preview {
+  display: flex;
+  margin: 0;
+  padding: .85rem;
+  overflow: auto;
+  max-block-size: 65vh;
+  max-block-size: 65dvh;
+}
+
+.mermaid-preview img {
+  display: block;
+  flex: none;
+  margin-inline: auto;
+  max-inline-size: none;
+  block-size: auto;
+}
+
+.preview-source > pre:focus-visible,
+.notebook-cell pre:focus-visible,
+.mermaid-preview:focus-visible {
+  outline-offset: -3px;
+}
+
+.mermaid-sandbox {
+  position: fixed;
+  inset: 0 auto auto 0;
+  inline-size: 75rem;
+  block-size: 45rem;
+  border: 0;
+  clip-path: inset(100%);
+  pointer-events: none;
+}
+
+.file-panel-preview {
+  container: preview-file / inline-size;
+}
+
+@container preview-file (inline-size < 31rem) {
+  .file-panel-preview > .file-bar {
+    flex-wrap: wrap;
+    gap: .25rem .5rem;
+  }
+
+  .file-panel-preview > .file-bar h3 {
+    flex: 1 0 100%;
+  }
+
+  .file-panel-preview .file-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-inline-start: auto;
+  }
+}

@@ -1,8 +1,9 @@
 use anyhow::Result;
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use sea_orm::{
-    ConnectOptions, ConnectionTrait, Database, DatabaseConnection, EntityTrait, QueryOrder, Schema,
-    Set,
+    ColumnTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection, EntityTrait,
+    QueryFilter, QueryOrder, QuerySelect, Schema, Set,
+    sea_query::{ColumnDef, Table},
 };
 
 use crate::config::Config;
@@ -180,6 +181,7 @@ pub(crate) mod comment {
         #[sea_orm(column_type = "Text")]
         pub(crate) body: String,
         pub(crate) created_at: String,
+        pub(crate) updated_at: Option<String>,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
@@ -305,7 +307,7 @@ pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
         }
         Ok(())
     }
-    const VERSION: i32 = 2;
+    const VERSION: i32 = 6;
     table(db, &schema, schema_version::Entity).await?;
     let installed = schema_version::Entity::find()
         .order_by_desc(schema_version::Column::Version)
@@ -333,7 +335,21 @@ pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
         table(db, &schema, github_push::Entity).await?;
         table(db, &schema, setting::Entity).await?;
     }
-    crate::totp::migrate(db).await?;
+    if installed < 2 {
+        crate::totp::migrate(db).await?;
+    }
+    if installed < 3 {
+        table(db, &schema, crate::invite::invitation::Entity).await?;
+    }
+    if installed < 4 {
+        crate::transport::migrate(db).await?;
+    }
+    if installed < 5 {
+        crate::auth::passkey::migrate(db).await?;
+    }
+    if installed < 6 {
+        migrate_comment_edits(db).await?;
+    }
     schema_version::Entity::insert(schema_version::ActiveModel {
         version: Set(VERSION),
         applied_at: Set(now()),
@@ -348,6 +364,41 @@ pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
     Ok(())
 }
 
+async fn migrate_comment_edits(db: &DatabaseConnection) -> Result<()> {
+    async fn check(db: &DatabaseConnection) -> Result<(), sea_orm::DbErr> {
+        comment::Entity::find()
+            .select_only()
+            .column(comment::Column::UpdatedAt)
+            .filter(comment::Column::Id.is_null())
+            .into_tuple::<Option<String>>()
+            .one(db)
+            .await?;
+        Ok(())
+    }
+    if check(db).await.is_ok() {
+        return Ok(());
+    }
+    let mut alter = Table::alter();
+    alter
+        .table(comment::Entity)
+        .add_column(ColumnDef::new(comment::Column::UpdatedAt).string().null());
+    if let Err(error) = db.execute(db.get_database_backend().build(&alter)).await {
+        // Another process may have installed the column after the first check.
+        check(db).await.map_err(|_| error)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Allocates a monotonic row version, including when two writes share a clock tick.
+pub(crate) fn next_version(previous: &str) -> String {
+    let now = Utc::now();
+    let next = DateTime::parse_from_rfc3339(previous)
+        .ok()
+        .map(|value| value.with_timezone(&Utc) + Duration::milliseconds(1))
+        .map_or(now, |minimum| now.max(minimum));
+    next.to_rfc3339_opts(SecondsFormat::Millis, true)
 }

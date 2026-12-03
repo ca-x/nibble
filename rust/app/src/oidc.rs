@@ -10,8 +10,8 @@ use anyhow::{Context as _, ensure};
 use axum::{
     Router,
     extract::{Query, State},
-    http::{HeaderMap, HeaderValue, header},
-    response::{IntoResponse, Redirect, Response},
+    http::HeaderMap,
+    response::Response,
     routing::get,
 };
 use openidconnect::{
@@ -39,7 +39,7 @@ use crate::{
     oauth,
 };
 
-const NAME: &str = "openid-connect";
+pub(crate) const NAME: &str = "openid-connect";
 const ROUTE: &str = "/oauth/openid-connect";
 const CALLBACK: &str = "/oauth/openid-connect/callback";
 const DISCOVERY_SUFFIX: &str = "/.well-known/openid-configuration";
@@ -87,6 +87,12 @@ pub(crate) struct Provider {
     client_secret: Option<ClientSecret>,
     group_claim: Option<String>,
     admin_group: Option<String>,
+}
+
+impl Provider {
+    pub(crate) fn issuer(&self) -> &str {
+        self.issuer.as_str()
+    }
 }
 
 pub(crate) fn provider(value: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Provider>> {
@@ -137,6 +143,7 @@ struct Flow {
     client: Arc<OidcClient>,
     verifier: PkceCodeVerifier,
     nonce: Nonce,
+    intent: oauth::Intent,
     expires: Instant,
 }
 
@@ -147,12 +154,18 @@ pub(crate) fn routes() -> Router<App> {
 }
 
 async fn begin(State(app): State<App>) -> Result<Response> {
+    Ok(authorize(&app, oauth::Intent::SignIn(None))
+        .await?
+        .redirect())
+}
+
+pub(crate) async fn authorize(app: &App, intent: oauth::Intent) -> Result<oauth::Authorization> {
     let provider = app
         .config
         .oidc_provider
         .as_ref()
         .ok_or_else(Error::missing)?;
-    let client = discover(&app, provider).await?;
+    let client = discover(app, provider).await?;
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let mut authorization = client
         .authorize_url(
@@ -183,17 +196,14 @@ async fn begin(State(app): State<App>) -> Result<Response> {
             client,
             verifier,
             nonce,
+            intent,
             expires: now + STATE_AGE,
         },
     );
-    Ok((
-        [(
-            header::SET_COOKIE,
-            state_cookie(&app, state.secret(), STATE_AGE.as_secs())?,
-        )],
-        Redirect::to(url.as_str()),
-    )
-        .into_response())
+    Ok(oauth::Authorization {
+        url,
+        cookie: oauth::flow_cookie(app, STATE_COOKIE, ROUTE, state.secret(), STATE_AGE)?,
+    })
 }
 
 async fn discover(app: &App, provider: &Provider) -> Result<Arc<OidcClient>> {
@@ -263,19 +273,7 @@ async fn finish(
     let state = callback
         .state
         .ok_or_else(|| Error::bad("OpenID Connect sign-in was cancelled"))?;
-    let cookie = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(';'))
-        .find_map(|value| {
-            value
-                .trim()
-                .split_once('=')
-                .filter(|(name, _)| *name == STATE_COOKIE)
-                .map(|(_, cookie)| cookie)
-        })
-        .ok_or_else(Error::forbidden)?;
+    let cookie = auth::cookie(&headers, STATE_COOKIE).ok_or_else(Error::forbidden)?;
     if !bool::from(Sha256::digest(state.as_bytes()).ct_eq(&Sha256::digest(cookie.as_bytes()))) {
         return Err(Error::forbidden());
     }
@@ -287,6 +285,7 @@ async fn finish(
         .remove(&auth::digest(&state))
         .filter(|flow| flow.expires > Instant::now())
         .ok_or_else(|| Error::bad("This sign-in request expired. Start again."))?;
+    flow.intent.check_browser(&headers)?;
     let code = callback
         .code
         .ok_or_else(|| Error::bad("OpenID Connect sign-in was cancelled"))?;
@@ -329,19 +328,23 @@ async fn finish(
         } else {
             None
         };
+    let username = info
+        .as_ref()
+        .and_then(|info| info.preferred_username())
+        .or_else(|| claims.preferred_username())
+        .map(|name| name.as_str());
     let display_name = info
         .as_ref()
         .and_then(|info| info.name())
         .or_else(|| claims.name())
         .and_then(|names| names.get(None))
         .map(|name| name.as_str())
-        .or_else(|| {
-            info.as_ref()
-                .and_then(|info| info.preferred_username())
-                .map(|name| name.as_str())
-        })
-        .or_else(|| claims.preferred_username().map(|name| name.as_str()))
-        .unwrap_or(subject);
+        .or(username);
+    let email = info
+        .as_ref()
+        .and_then(|info| info.email())
+        .or_else(|| claims.email())
+        .map(|email| email.as_str());
     let is_admin = provider
         .group_claim
         .as_deref()
@@ -353,42 +356,20 @@ async fn finish(
                 .and_then(serde_json::Value::as_array)
                 .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(group)))
         });
-    let user = oauth::find_or_create_identity(
-        &app,
-        claims.issuer().as_str(),
-        subject,
-        "oidc",
-        display_name,
-        is_admin,
-    )
-    .await?;
-    let (destination, cookie) = if let Some(cookie) = crate::totp::challenge(&app, &user).await? {
-        ("/signin?mfa=totp", cookie)
-    } else {
-        ("/", auth::new_session(&app, &user).await?)
-    };
-    let mut response = Redirect::to(destination).into_response();
-    response.headers_mut().append(header::SET_COOKIE, cookie);
-    response
-        .headers_mut()
-        .append(header::SET_COOKIE, state_cookie(&app, "", 0)?);
-    Ok(response)
-}
-
-fn state_cookie(app: &App, token: &str, age: u64) -> Result<HeaderValue> {
-    let secure = if app
-        .config
-        .external_url
-        .as_ref()
-        .is_some_and(|url| url.scheme() == "https")
-    {
-        "; Secure"
-    } else {
-        ""
-    };
-    Ok(HeaderValue::from_str(&format!(
-        "{STATE_COOKIE}={token}; Path={ROUTE}; HttpOnly; SameSite=Lax; Max-Age={age}{secure}"
-    ))?)
+    flow.intent
+        .complete(
+            &app,
+            oauth::Identity {
+                issuer: claims.issuer().as_str().into(),
+                subject: subject.into(),
+                username: username.unwrap_or_default().into(),
+                display_name: display_name.unwrap_or_default().into(),
+                email: email.unwrap_or_default().into(),
+                promote_admin: is_admin,
+            },
+            oauth::flow_cookie(&app, STATE_COOKIE, ROUTE, "", Duration::ZERO)?,
+        )
+        .await
 }
 
 fn unverified() -> Error {

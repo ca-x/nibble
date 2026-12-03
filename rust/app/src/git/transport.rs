@@ -4,6 +4,7 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::{Context, Result, ensure};
 
+use super::push::{PushContext, PushJournal, ReceivedPush};
 use super::{GitStore, RepoAccess, ensure_head_at, git_command, run_git};
 
 /// The Git service the application must authorize for a repository.
@@ -80,6 +81,7 @@ pub(crate) struct GitHttpRequest<'a> {
     pub(crate) content_type: Option<&'a str>,
     pub(crate) content_encoding: Option<&'a str>,
     pub(crate) body: &'a [u8],
+    pub(crate) push_context: Option<PushContext>,
 }
 
 /// The status, response headers, and byte-exact payload returned by `git http-backend`.
@@ -88,6 +90,14 @@ pub(crate) struct GitHttpResponse {
     pub(crate) status: u16,
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) body: Vec<u8>,
+    pub(crate) push: Option<ReceivedPush>,
+}
+
+/// Process exit status and metadata from a successful SSH ref update.
+#[derive(Debug)]
+pub(crate) struct GitSshResult {
+    pub(crate) status: ExitStatus,
+    pub(crate) push: Option<ReceivedPush>,
 }
 
 /// The sole permitted request from an SSH exec channel or OpenSSH forced command.
@@ -160,6 +170,7 @@ impl GitStore {
                 status: 415,
                 headers: vec![("Content-Type".into(), "text/plain; charset=utf-8".into())],
                 body: b"Unsupported Git request content encoding\n".to_vec(),
+                push: None,
             });
         }
         let (method, path, query) = match request.operation {
@@ -179,6 +190,12 @@ impl GitStore {
                 configure_receive_pack(&mut command);
             }
         }
+        let receiving = request.operation == GitHttpOperation::Rpc(GitService::ReceivePack);
+        let journal = if receiving {
+            start_journal(self, id, request.push_context.as_ref(), &mut command)?
+        } else {
+            None
+        };
         command
             .arg("http-backend")
             .env("GIT_PROJECT_ROOT", &self.root)
@@ -196,11 +213,12 @@ impl GitStore {
         if let Some(protocol) = protocol_version(request.protocol) {
             command.env("HTTP_GIT_PROTOCOL", protocol);
         }
-        let response = parse_cgi(run_git(command, request.body)?)?;
-        if response.status == 200
-            && request.operation == GitHttpOperation::Rpc(GitService::ReceivePack)
-        {
+        let mut response = parse_cgi(run_git(command, request.body)?)?;
+        if response.status == 200 && receiving {
             ensure_head_at(&repository)?;
+        }
+        if let Some(journal) = journal {
+            response.push = journal.finish(self, id)?;
         }
         Ok(response)
     }
@@ -213,13 +231,17 @@ impl GitStore {
         service: GitService,
         protocol: Option<&str>,
         streams: GitSshIo,
-    ) -> Result<ExitStatus> {
+        push_context: Option<PushContext>,
+    ) -> Result<GitSshResult> {
         let _lock = self.lock_repo(id, service.access())?;
         let repository = self.repository(id)?;
         let mut command = git_command();
-        if service == GitService::ReceivePack {
+        let journal = if service == GitService::ReceivePack {
             configure_receive_pack(&mut command);
-        }
+            start_journal(self, id, push_context.as_ref(), &mut command)?
+        } else {
+            None
+        };
         command
             .arg(service.command())
             .arg(std::path::absolute(&repository)?)
@@ -235,8 +257,27 @@ impl GitStore {
         if status.success() && service == GitService::ReceivePack {
             ensure_head_at(&repository)?;
         }
-        Ok(status)
+        let push = journal
+            .map(|journal| journal.finish(self, id))
+            .transpose()?
+            .flatten();
+        Ok(GitSshResult { status, push })
     }
+}
+
+fn start_journal(
+    store: &GitStore,
+    id: &str,
+    context: Option<&PushContext>,
+    command: &mut Command,
+) -> Result<Option<PushJournal>> {
+    context
+        .map(|context| {
+            let journal = PushJournal::begin(store, id, context)?;
+            journal.configure(command);
+            Ok(journal)
+        })
+        .transpose()
 }
 
 fn configure_receive_pack(command: &mut Command) {
@@ -249,6 +290,8 @@ fn configure_receive_pack(command: &mut Command) {
         "receive.fsckObjects=true",
         "-c",
         "receive.maxInputSize=32m",
+        "-c",
+        "receive.advertisePushOptions=true",
     ]);
 }
 
@@ -287,5 +330,6 @@ fn parse_cgi(mut output: Vec<u8>) -> Result<GitHttpResponse> {
         status,
         headers,
         body,
+        push: None,
     })
 }

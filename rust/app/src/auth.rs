@@ -5,7 +5,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::{AppendHeaders, IntoResponse, Response},
     routing::{delete, get, patch, post},
 };
 use base64::{
@@ -15,8 +15,8 @@ use base64::{
 use chrono::Utc;
 use rand::{RngCore, rngs::OsRng};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
-    TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, Set, SqlErr, TransactionTrait, sea_query::Expr,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,6 +31,9 @@ use crate::{
 
 const SESSION: &str = "nibble_session";
 const SESSION_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+pub(crate) mod ldap;
+pub(crate) mod passkey;
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct User {
@@ -82,6 +85,7 @@ impl User {
 
 pub(crate) fn routes() -> Router<App> {
     Router::new()
+        .merge(passkey::routes())
         .route("/api/session", get(session_state))
         .route("/api/auth/register", post(register))
         .route("/api/auth/login", post(login))
@@ -103,9 +107,21 @@ struct Credentials {
     password: String,
 }
 
+#[derive(Deserialize)]
+struct Registration {
+    #[serde(flatten)]
+    credentials: Credentials,
+    invite: Option<String>,
+}
+
 async fn session_state(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {
+    let user = current(&app, &headers).await?;
+    let gist_write = user
+        .as_ref()
+        .is_some_and(|user| user.allow("write").is_ok());
     Ok(Json(json!({
-        "user": current(&app, &headers).await?,
+        "user": user,
+        "gist_write": gist_write,
         "registration_open": registration_open(&app).await?,
         "require_login": gists_policy(&app).await?,
         "github_device_enabled": app.config.github_client_id.is_some(),
@@ -113,6 +129,7 @@ async fn session_state(State(app): State<App>, headers: HeaderMap) -> Result<Jso
         "upload_enabled": app.config.upload_enabled,
         "instance_name": app.config.instance_name,
         "oauth_providers": crate::oauth::links(&app),
+        "passkey_enabled": passkey::enabled(&app, &headers),
     })))
 }
 
@@ -124,13 +141,17 @@ pub(crate) async fn gists_policy(app: &App) -> Result<bool> {
 }
 
 pub(crate) async fn registration_open(app: &App) -> Result<bool> {
+    registration_open_on(app, &app.db).await
+}
+
+pub(crate) async fn registration_open_on(app: &App, db: &impl ConnectionTrait) -> Result<bool> {
     Ok(db::setting::Entity::find_by_id("registration_open")
-        .one(&app.db)
+        .one(db)
         .await?
         .map_or(app.config.registration_open, |setting| setting.value))
 }
 
-fn normalize_username(value: &str) -> Result<String> {
+pub(crate) fn normalize_username(value: &str) -> Result<String> {
     let name = value.trim().to_ascii_lowercase();
     if !(2..=39).contains(&name.len())
         || !name.as_bytes()[0].is_ascii_alphanumeric()
@@ -183,25 +204,54 @@ async fn account(
 }
 
 async fn create_account(app: &App, username: &str, secret: String, admin: bool) -> Result<User> {
-    let name = normalize_username(username)?;
+    normalize_username(username)?;
     let hash = hash(secret).await?;
-    let owned_name = name.clone();
-    let model = account::ActiveModel {
-        id: Set(Uuid::new_v4().to_string()),
-        username: Set(name),
-        display_name: Set(username.trim().into()),
-        email: Set(String::new()),
-        password_hash: Set(hash),
-        admin: Set(admin),
-        created_at: Set(db::now()),
-    };
-    match model.insert(&app.db).await {
-        Ok(item) => Ok(item.into()),
-        Err(err) => {
-            if account(&app.db, &owned_name).await?.is_some() {
-                return Err(Error::conflict("This username is already in use"));
+    insert_account(&app.db, username, hash, admin).await
+}
+
+async fn insert_account(
+    db: &impl ConnectionTrait,
+    username: &str,
+    hash: String,
+    admin: bool,
+) -> Result<User> {
+    NewAccount {
+        username,
+        display_name: username.trim(),
+        email: "",
+        credential_hash: hash,
+        admin,
+    }
+    .insert(db)
+    .await
+}
+
+/// Initial account data shared by local and provider registration.
+pub(crate) struct NewAccount<'a> {
+    pub(crate) username: &'a str,
+    pub(crate) display_name: &'a str,
+    pub(crate) email: &'a str,
+    pub(crate) credential_hash: String,
+    pub(crate) admin: bool,
+}
+
+impl NewAccount<'_> {
+    pub(crate) async fn insert(self, db: &impl ConnectionTrait) -> Result<User> {
+        let model = account::ActiveModel {
+            id: Set(Uuid::new_v4().to_string()),
+            username: Set(normalize_username(self.username)?),
+            display_name: Set(self.display_name.into()),
+            email: Set(self.email.into()),
+            password_hash: Set(self.credential_hash),
+            admin: Set(self.admin),
+            created_at: Set(db::now()),
+        };
+        match model.insert(db).await {
+            Ok(item) => Ok(item.into()),
+            Err(err) if matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
+                Err(Error::conflict("This username is already in use"))
             }
-            Err(err.into())
+            Err(err) => Err(err.into()),
         }
     }
 }
@@ -226,38 +276,57 @@ pub(crate) async fn cli_create(
     create_account(app, username, secret, admin).await
 }
 
-async fn register(State(app): State<App>, Json(input): Json<Credentials>) -> Result<Response> {
+async fn register(State(app): State<App>, Json(input): Json<Registration>) -> Result<Response> {
+    normalize_username(&input.credentials.username)?;
+    let slot = app
+        .password_checks
+        .try_acquire()
+        .map_err(|_| Error::bad("Too many registration requests. Try again shortly."))?;
+    let hash = hash(input.credentials.password).await?;
+    drop(slot);
     let _guard = app.account_writer.lock().await;
-    let initial = account::Entity::find().count(&app.db).await? == 0;
-    if !initial && !registration_open(&app).await? {
+    let tx = app.db.begin().await?;
+    if let Some(code) = &input.invite {
+        crate::invite::consume(&app, &tx, code).await?;
+    }
+    let initial = account::Entity::find().count(&tx).await? == 0;
+    if input.invite.is_none() && !initial && !registration_open_on(&app, &tx).await? {
         return Err(Error::forbidden());
     }
-    let user = create_account(&app, &input.username, input.password, initial).await?;
-    sign_in(&app, user).await
+    let user = insert_account(&tx, &input.credentials.username, hash, initial).await?;
+    let cookie = new_session_on(&app, &user, &tx).await?;
+    tx.commit().await?;
+    Ok(([(header::SET_COOKIE, cookie)], Json(user)).into_response())
 }
 
 async fn login(State(app): State<App>, Json(input): Json<Credentials>) -> Result<Response> {
-    let username = normalize_username(&input.username).map_err(|_| Error::unauthenticated())?;
-    let model = account(&app.db, &username)
-        .await?
-        .ok_or_else(Error::unauthenticated)?;
+    let model = match normalize_username(&input.username) {
+        Ok(username) => account(&app.db, &username).await?,
+        Err(_) => None,
+    };
     let _slot = app
         .password_checks
         .try_acquire()
         .map_err(|_| Error::bad("Too many sign-in requests. Try again shortly."))?;
-    if !verify(input.password, model.password_hash.clone()).await? {
-        return Err(Error::unauthenticated());
+    if let Some(model) = model.filter(|model| !model.password_hash.is_empty()) {
+        if !verify(input.password, model.password_hash.clone()).await? {
+            return Err(Error::unauthenticated());
+        }
+        return finish_login(&app, model.into()).await;
     }
-    let user = User::from(model);
-    if let Some(cookie) = crate::totp::challenge(&app, &user).await? {
+    ldap::login(&app, input.username.trim(), &input.password).await
+}
+
+async fn finish_login(app: &App, user: User) -> Result<Response> {
+    if let Some([pending, clear]) = passkey::challenge(app, &user).await? {
         return Ok((
             StatusCode::ACCEPTED,
-            [(header::SET_COOKIE, cookie)],
+            AppendHeaders([(header::SET_COOKIE, pending), (header::SET_COOKIE, clear)]),
             Json(json!({"mfa_required": true, "expires_in": 300})),
         )
             .into_response());
     }
-    sign_in(&app, user).await
+    sign_in(app, user).await
 }
 
 async fn sign_in(app: &App, user: User) -> Result<Response> {
@@ -307,7 +376,7 @@ fn session_cookie(app: &App, token: &str, max_age: u64) -> String {
 }
 
 async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response> {
-    if let Some(value) = cookie(&headers) {
+    if let Some(value) = cookie(&headers, SESSION) {
         session::Entity::delete_by_id(digest(value))
             .exec(&app.db)
             .await?;
@@ -322,7 +391,7 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<Response> 
         .into_response())
 }
 
-fn cookie(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -331,9 +400,30 @@ fn cookie(headers: &HeaderMap) -> Option<&str> {
         .find_map(|item| {
             item.trim()
                 .split_once('=')
-                .filter(|(name, _)| *name == SESSION)
+                .filter(|(key, _)| *key == name)
                 .map(|(_, value)| value)
         })
+}
+
+pub(crate) fn browser_session_key(headers: &HeaderMap) -> Result<String> {
+    cookie(headers, SESSION)
+        .filter(|token| token.len() == 43)
+        .map(digest)
+        .ok_or_else(Error::unauthenticated)
+}
+
+pub(crate) async fn check_browser_session(
+    db: &impl ConnectionTrait,
+    account_id: &str,
+    key: &str,
+) -> Result<()> {
+    session::Entity::find_by_id(key)
+        .filter(session::Column::AccountId.eq(account_id))
+        .filter(session::Column::ExpiresAt.gt(Utc::now().timestamp()))
+        .one(db)
+        .await?
+        .ok_or_else(Error::unauthenticated)?;
+    Ok(())
 }
 
 pub(crate) async fn current(app: &App, headers: &HeaderMap) -> Result<Option<User>> {
@@ -347,7 +437,7 @@ pub(crate) async fn current(app: &App, headers: &HeaderMap) -> Result<Option<Use
     if let Some(user) = lazycat_user(app, headers).await? {
         return Ok(Some(user));
     }
-    let Some(value) = cookie(headers) else {
+    let Some(value) = cookie(headers, SESSION) else {
         return Ok(None);
     };
     let Some(session) = session::Entity::find_by_id(digest(value))
@@ -570,10 +660,7 @@ async fn erase_account(app: &App, id: &str) -> Result<()> {
     let _account_guard = app.account_writer.lock().await;
     let _guard = app.writer.lock().await;
     let tx = app.db.begin().await?;
-    let existing = account::Entity::find_by_id(id)
-        .one(&tx)
-        .await?
-        .ok_or_else(Error::missing)?;
+    let existing = lock_account(&tx, id).await?;
     if existing.admin
         && account::Entity::find()
             .filter(account::Column::Admin.eq(true))
@@ -628,12 +715,44 @@ async fn erase_account(app: &App, id: &str) -> Result<()> {
         .exec(&tx)
         .await?;
     crate::totp::remove_for_account(&tx, id).await?;
+    passkey::remove_for_account(&tx, id).await?;
     account::Entity::delete_by_id(id).exec(&tx).await?;
     tx.commit().await?;
     for id in repositories {
         let _ = gists::git_call(app, move |git| git.remove(&id)).await;
     }
     Ok(())
+}
+
+/// Serializes changes to an account's sign-in methods across application instances.
+pub(crate) async fn lock_account(tx: &DatabaseTransaction, id: &str) -> Result<account::Model> {
+    // A write also acquires SQLite's writer before this transaction reads a snapshot.
+    account::Entity::update_many()
+        .col_expr(
+            account::Column::CreatedAt,
+            Expr::col(account::Column::CreatedAt).into(),
+        )
+        .filter(account::Column::Id.eq(id))
+        .exec(tx)
+        .await?;
+    account::Entity::find_by_id(id)
+        .one(tx)
+        .await?
+        .ok_or_else(Error::missing)
+}
+
+pub(crate) async fn has_primary_login(
+    app: &App,
+    tx: &DatabaseTransaction,
+    account: &account::Model,
+) -> Result<bool> {
+    if !account.password_hash.is_empty()
+        || (app.config.lazycat_trust_key.is_some() && account.id.starts_with("lzc-"))
+    {
+        return Ok(true);
+    }
+    Ok(ldap::has_identity(app, tx, &account.id).await?
+        || crate::oauth::has_enabled_identity(app, tx, &account.id).await?)
 }
 
 #[derive(Deserialize)]

@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
+import { useLocation } from 'react-router-dom'
 
 export type Language = 'en' | 'zh'
 export type Theme = 'system' | 'light' | 'dark'
@@ -15,7 +16,8 @@ const text = {
   skip: ['Skip to content', '跳到正文'],
   library: ['Library', '片段库'], my: ['My snippets', '我的片段'], recent: ['Recent', '最近更新'],
   public: ['Public', '公开'], unlisted: ['Unlisted', '链接可见'], private: ['Private', '私密'],
-  explore: ['Explore', '探索'], starred: ['Starred', '已收藏'], forked: ['Forks', '派生'],
+  explore: ['Explore', '探索'], directory: ['Directory', '发现目录'], starred: ['Starred', '已收藏'], forked: ['Forks', '派生'],
+  stargazers: ['Stargazers', '收藏者'],
   topics: ['Topics', '主题'], allTopics: ['All topics', '所有主题'],
   new: ['New snippet', '新建片段'], home: ['Nibble home', 'Nibble 首页'],
   settings: ['Settings', '设置'], search: ['Search snippets…', '搜索代码片段…'], clearSearch: ['Clear search', '清除搜索'],
@@ -25,6 +27,12 @@ const text = {
   signInPrompt: ['Sign in to create and manage your snippets.', '登录后创建和管理你的代码片段。'],
   registerPrompt: ['Create an account on this Nibble instance.', '在此 Nibble 实例上创建账户。'],
   providerSignIn: ['Continue with', '使用以下服务登录'],
+  completeProviderRegistration: ['Complete registration', '完成注册'],
+  confirmProviderProfile: ['Confirm the username and optional email for your Nibble account.', '确认你的 Nibble 用户名和选填邮箱。'],
+  providerEmailOptional: ['Email (optional)', '邮箱（选填）'],
+  providerSignupUnavailable: ['Registration requires a usable invitation while sign-ups are closed.', '注册已关闭，需要有效邀请才能创建账户。'],
+  providerSignupExpired: ['Your registration session expired. Start again with your sign-in provider.', '注册会话已过期，请重新通过登录服务开始。'],
+  providerSignupConflict: ['Choose another username, or sign in if you already registered with this provider.', '请选择其他用户名。如果你已通过此服务注册，请直接登录。'],
   existingAccount: ['Already have an account?', '已有账户？'],
   missingAccount: ['New to Nibble?', '还没有账户？'],
   noSnippets: ['No snippets yet', '暂无片段'], noSearch: ['No snippets found', '未找到片段'],
@@ -44,16 +52,24 @@ const text = {
   edit: ['Edit', '编辑'], delete: ['Delete', '删除'], remove: ['Remove', '移除'], save: ['Save changes', '保存修改'], saved: ['Changes saved.', '已保存修改。'], cancel: ['Cancel', '取消'],
   star: ['Star', '收藏'], unstar: ['Unstar', '取消收藏'], fork: ['Fork', '派生'],
   more: ['More actions', '更多操作'], clone: ['Clone with HTTPS', '通过 HTTPS 克隆'], cloneSsh: ['Clone with SSH', '通过 SSH 克隆'], share: ['Copy link', '复制链接'], copyEmbed: ['Copy embed code', '复制嵌入代码'],
+  embedSnippet: ['Embed snippet', '嵌入片段'], embedAllFiles: ['All files', '全部文件'],
+  embedTheme: ['Embed theme', '嵌入主题'], embedCode: ['Embed code', '嵌入代码'],
   download: ['Download ZIP', '下载 ZIP'], raw: ['Raw', '原始文件'], copy: ['Copy', '复制'], copied: ['Copied.', '已复制。'],
   archived: ['Archived', '已归档'], archive: ['Archive snippet', '归档片段'], unarchive: ['Unarchive snippet', '取消归档'],
   archiveQuestion: ['Archive this snippet?', '归档此片段？'], archiveHelp: ['The snippet remains readable. Unarchive it to edit its files.', '归档后仍可查看。取消归档后可以编辑文件。'],
   deleteQuestion: ['Delete this snippet?', '删除此片段？'], deleteHelp: ['Its files and revision history will be removed from Nibble.', 'Nibble 将删除其文件和修订历史。'],
   files: ['Files', '文件'], history: ['Revisions', '修订历史'], discussion: ['Discussion', '讨论'],
   viewedRevision: ['Viewing revision', '正在查看修订'], currentRevision: ['Back to latest', '返回最新版本'],
+  viewDiff: ['View diff', '查看差异'], viewSnapshot: ['View snapshot', '查看快照'],
+  revisionDiff: ['Revision diff', '修订差异'], backToRevisions: ['Back to revisions', '返回修订历史'],
+  emptyDiff: ['This revision has no file changes.', '此修订没有文件变更。'],
+  truncatedDiff: ['This diff was truncated because it is too large.', '差异内容过长，已截断。'],
   noRevisions: ['No revisions found.', '未找到修订记录。'], noComments: ['No comments yet.', '暂无评论。'],
+  commentLink: ['Link to comment', '评论直达链接'], commentUnavailable: ['This comment is unavailable.', '此评论不可用。'],
   comment: ['Comment', '评论'], writeComment: ['Write a comment', '撰写评论'], postComment: ['Post comment', '发表评论'],
   editComment: ['Edit comment', '编辑评论'], deleteComment: ['Delete comment', '删除评论'], deletedComment: ['The comment will be removed from this discussion.', '这条评论将从讨论中移除。'],
   code: ['Code', '代码'], preview: ['Preview', '预览'], emptyFile: ['Empty file', '空文件'],
+  markdownTask: ['Task', '任务'],
   title: ['Title', '标题'], description: ['Description', '描述'], optional: ['Optional', '选填'],
   titlePlaceholder: ['Name this snippet', '为片段命名'], descriptionPlaceholder: ['What is this snippet for?', '这个片段有什么用途？'],
   topicHelp: ['Separate topics with commas.', '请用逗号分隔主题。'], visibility: ['Visibility', '可见性'],
@@ -95,7 +111,16 @@ const text = {
   recoveryHelp: ['Save these codes in a safe place. Each code can be used once to sign in.', '请妥善保存这些恢复码。每个恢复码只能用于登录一次。'],
   recoveryReplace: ['Replace recovery codes', '更换恢复码'],
   recoveryReplaceHelp: ['Replacing the codes invalidates your previous recovery codes.', '更换后，旧的恢复码将失效。'],
-  twoFactorDisableHelp: ['Only a password or connected identity will be required the next time you sign in.', '下次登录时，只需密码或已连接的账户。'],
+  twoFactorDisableHelp: ['This removes your authenticator and its recovery codes.', '此操作将移除身份验证器及其恢复码。'],
+  passkeys: ['Passkeys', '通行密钥'],
+  passkeySignIn: ['Sign in with a passkey', '使用通行密钥登录'],
+  passkeyVerify: ['Verify with a passkey', '使用通行密钥验证'],
+  passkeyAdd: ['Add passkey', '添加通行密钥'],
+  passkeyName: ['Passkey name', '通行密钥名称'],
+  passkeyLastUsed: ['Last used', '上次使用'],
+  passkeyRevokeQuestion: ['Revoke this passkey?', '吊销此通行密钥？'],
+  passkeyUnavailable: ['Passkeys are unavailable in this browser or on this connection.', '当前浏览器或连接无法使用通行密钥。'],
+  passkeyCanceled: ['Passkey verification canceled or timed out. Try again.', '通行密钥验证已取消或超时，请重试。'],
   backToSignIn: ['Back to sign in', '返回登录'],
  currentPassword: ['Current password', '当前密码'], newPassword: ['New password', '新密码'],
   changePassword: ['Change password', '修改密码'], saveProfile: ['Save profile', '保存个人资料'],
@@ -134,6 +159,14 @@ const text = {
   administration: ['Administration', '实例管理'], registration: ['Account registration', '账户注册'],
   registrationHint: ['Allow visitors to create an account on this instance.', '允许访客在此实例创建账户。'],
   requireLogin: ['Require sign-in', '要求登录'], requireLoginHint: ['Ask visitors to sign in before browsing snippets.', '访客需先登录才能浏览片段。'],
+  invitations: ['Invitations', '邀请'], newInvitation: ['New invitation', '新建邀请'],
+  createInvitation: ['Create invitation', '创建邀请'], invitationCreated: ['Invitation created.', '邀请已创建。'],
+  invitationLimit: ['Registration limit', '注册次数上限'], invitationLimitHelp: ['Enter 0 for unlimited registrations.', '填 0 表示不限次数。'],
+  invitationUnlimited: ['Unlimited', '不限次数'], invitationActive: ['Active invitation', '有效邀请'],
+  invitationUnavailable: ['Invitation expired or unavailable', '邀请已过期或不可用'], invitationRevoked: ['Revoked invitation', '已撤销的邀请'],
+  copyInvitation: ['Copy invitation link', '复制邀请链接'], noInvitations: ['No invitations yet.', '暂无邀请。'],
+  revokeInvitation: ['Revoke this invitation?', '撤销这个邀请？'], revokeInvitationHelp: ['The link will stop accepting new registrations.', '链接将停止接受新的注册。'],
+  invitedRegistration: ['Create an account using your invitation.', '使用邀请创建账户。'],
   maintenance: ['Maintenance', '维护'], reconcile: ['Reconcile repositories', '校对仓库'],
   reconcileHint: ['Compare Git repositories with their records and refresh the library.', '对照 Git 仓库与数据库记录，并刷新片段库。'],
   reconcileQuestion: ['Reconcile all repositories?', '校对所有仓库？'],
@@ -173,23 +206,34 @@ const PreferencesContext = createContext<{
 } | null>(null)
 
 export function PreferenceProvider({ children }: { children: ReactNode }) {
-  const [prefs, setPrefs] = useState(read)
+  const [saved, setPrefs] = useState(read)
+  const { pathname, search } = useLocation()
+  const embedded = pathname.startsWith('/embed/')
+  const embedParams = new URLSearchParams(search)
+  const light = embedParams.has('light')
+  const dark = embedParams.has('dark')
+  const prefs = embedded ? { ...saved, theme: dark ? 'dark' : light ? 'light' : 'system' } as const : saved
+  const { lang, theme } = prefs
   useEffect(() => {
     const root = document.documentElement
-    root.lang = prefs.lang === 'zh' ? 'zh-CN' : 'en'
-    if (prefs.theme === 'system') root.removeAttribute('data-theme')
-    else root.dataset.theme = prefs.theme
+    root.lang = lang === 'zh' ? 'zh-CN' : 'en'
+    if (theme === 'system') root.removeAttribute('data-theme')
+    else root.dataset.theme = theme
     const appearance = window.matchMedia('(prefers-color-scheme: dark)')
     function syncMode() {
-      root.dataset.mode = prefs.theme === 'system' ? appearance.matches ? 'dark' : 'light' : prefs.theme
+      root.dataset.mode = theme === 'system' ? appearance.matches ? 'dark' : 'light' : theme
     }
     syncMode()
     appearance.addEventListener('change', syncMode)
     const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
-    if (meta) meta.content = prefs.theme === 'system' ? 'light dark' : prefs.theme
-    try { localStorage.setItem('nibble.preferences', JSON.stringify({ ...prefs, theme: prefs.theme === 'system' ? undefined : prefs.theme })) } catch { /* Session-local preferences still apply. */ }
+    if (meta) meta.content = theme === 'system' ? 'light dark' : theme
     return () => appearance.removeEventListener('change', syncMode)
-  }, [prefs])
+  }, [lang, theme])
+
+  useEffect(() => {
+    if (embedded) return
+    try { localStorage.setItem('nibble.preferences', JSON.stringify({ ...saved, theme: saved.theme === 'system' ? undefined : saved.theme })) } catch { /* Session-local preferences still apply. */ }
+  }, [saved, embedded])
 
   useEffect(() => {
     function sync(event: StorageEvent) {

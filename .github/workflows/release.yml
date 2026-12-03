@@ -201,7 +201,7 @@ jobs:
           path: release-assets
       - name: Publish binaries and checksums
         env:
-          password: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: scripts/publish-release.sh
       - uses: docker/setup-buildx-action@v4
@@ -212,7 +212,7 @@ jobs:
           password: ${{ github.token }}
       - name: Refresh the latest image alias
         env:
-          password: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
           IMAGE: ghcr.io/ca-x/nibble
         run: |

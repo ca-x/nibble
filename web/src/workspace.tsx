@@ -1,12 +1,17 @@
 import { DropdownMenu } from '@cloudflare/kumo/components/dropdown'
 import { Button } from '@cloudflare/kumo/components/button'
-import { Archive, ArrowLeft, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Code2, Download, FileCode2, GitCommitHorizontal, GitFork, History, LibraryBig, Link2, MessageSquare, MoreHorizontal, Pencil, Plus, Search, Star, Trash2, VideoOff } from 'lucide-react'
-import { useRef, useState } from 'react'
-import type { FormEvent } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Archive, ArrowLeft, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Code2, Download, FileCode2, GitCommitHorizontal, GitFork, History, LibraryBig, Link2, MessageSquare, MoreHorizontal, Pencil, Plus, Search, Star, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent, RefObject } from 'react'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, archiveUrl, gistApi } from './api'
-import type { Comment, Gist, GistListing, GistSummary, GitHubStatus, Revision, Scope, Session } from './api'
-import { BinaryPanel, FilePanel, filenameLanguage } from './files'
+import { EmbedDialog } from './embed'
+import type { Comment, Gist, GistInput, GistListing, GistSummary, GitHubStatus, Revision, RevisionDiff, Scope, Session } from './api'
+import { CodeBlock } from './code-block'
+import { userPath } from './discovery'
+import { BinaryPanel, FilePanel, filePreviewKind, filenameLanguage } from './files'
+import { applyTaskChange } from './markdown-task'
+import type { TaskChange } from './markdown-task'
 import { usePreferences } from './preferences'
 import type { Message } from './preferences'
 import { ButtonLink, Avatar, ConfirmDialog, copyText, downloadFile, Empty, ErrorNote, Loading, Notice, useResource, VisibilityLabel } from './ui'
@@ -60,6 +65,7 @@ export function Library({ session }: { session: Session | undefined }) {
   listQuery.delete('scope')
   listQuery.delete('tab')
   listQuery.delete('revision')
+  listQuery.delete('view')
   const gotoList = `/library/${scope}${listQuery.size ? `?${listQuery}` : ''}`
   const detailQuery = new URLSearchParams(listQuery)
   detailQuery.set('scope', scope)
@@ -118,8 +124,21 @@ export function Library({ session }: { session: Session | undefined }) {
   </div>
 }
 
-function tabName(value: string | null): 'files' | 'history' | 'discussion' {
+type DetailTab = 'files' | 'history' | 'discussion'
+
+function tabName(value: string | null): DetailTab {
   return value === 'history' || value === 'discussion' ? value : 'files'
+}
+
+function detailSearch(search: URLSearchParams, tab: DetailTab, revision?: string) {
+  const next = new URLSearchParams(search)
+  if (tab === 'files') next.delete('tab')
+  else next.set('tab', tab)
+  if (revision) next.set('revision', revision)
+  else next.delete('revision')
+  if (tab === 'history' && revision) next.set('view', 'diff')
+  else next.delete('view')
+  return next
 }
 
 function SnippetDetail({ id, session, back, reloadList }: { id: string; session: Session | undefined; back: string; reloadList: () => void }) {
@@ -129,11 +148,19 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
   const [notice, setNotice] = useState<Message>()
   const [error, setError] = useState<unknown>()
   const [saving, setSaving] = useState(false)
+  const [taskEdit, setTaskEdit] = useState<{ filename: string; content: string }>()
+  const actionInFlight = useRef(false)
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
+  const [embed, setEmbed] = useState(false)
   const more = useRef<HTMLButtonElement>(null)
+  const activeTab = useRef<HTMLButtonElement>(null)
+  const diffHeading = useRef<HTMLHeadingElement>(null)
   const requestedTab = tabName(search.get('tab'))
   const tab = requestedTab === 'discussion' && session?.comments_enabled === false ? 'files' : requestedTab
-  const revision = search.get('revision') || undefined
+  const requestedRevision = search.get('revision') || undefined
+  const revision = requestedTab === 'files' ? requestedRevision : undefined
+  const diffRevision = tab === 'history' && search.get('view') === 'diff' ? requestedRevision : undefined
+  const previousDiff = useRef(diffRevision)
   const path = gistApi(id)
   const current = useResource<Gist>(path)
   const older = useResource<Gist>(revision ? `${path}/revisions/${encodeURIComponent(revision)}` : null)
@@ -141,30 +168,41 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
   const gist = current.data
   const owned = Boolean(gist && session?.user?.username === gist.owner)
   const containsBinary = Boolean(gist?.binary_files?.length)
+  const canEditTasks = gist && owned && session?.gist_write === true && tab === 'files' && !requestedRevision
+    && !gist.archived && !containsBinary && gist.revision && gist.version
   const canPublish = Boolean(owned && !containsBinary && session?.github_device_enabled && gist && gist.visibility !== 'private'
     && Object.keys(gist.files).every(filename => !filename.includes('/')))
   const github = useResource<GitHubStatus>(canPublish ? '/github' : null)
 
-  function openTab(nextTab: 'files' | 'history' | 'discussion', ref?: string) {
-    const next = new URLSearchParams(search)
-    if (nextTab === 'files') next.delete('tab')
-    else next.set('tab', nextTab)
-    if (ref) next.set('revision', ref)
-    else next.delete('revision')
+  useEffect(() => {
+    if (previousDiff.current === diffRevision) return
+    previousDiff.current = diffRevision
+    // Move focus only when navigation removed the control that held it.
+    if (document.activeElement === document.body) {
+      (diffHeading.current ?? activeTab.current)?.focus()
+    }
+  }, [diffRevision])
+
+  function openTab(nextTab: DetailTab) {
     setNotice(undefined)
-    setSearch(next)
+    setSearch(detailSearch(search, nextTab))
   }
 
   async function action(work: () => Promise<void>) {
-    if (saving) return
+    if (actionInFlight.current) return
+    actionInFlight.current = true
     setSaving(true)
     setError(undefined)
     setNotice(undefined)
-    try { await work() } catch (failure) { setError(failure) } finally { setSaving(false) }
+    try { await work() } catch (failure) { setError(failure) } finally {
+      actionInFlight.current = false
+      setSaving(false)
+    }
   }
 
-  const link = `${location.origin}/gists/${encodeURIComponent(id)}`
-  const signup = `/signin?next=${encodeURIComponent(location.pathname + location.search)}`
+  const shareSearch = diffRevision ? `?${detailSearch(new URLSearchParams(), 'history', diffRevision)}` : ''
+  const link = `${location.origin}${path}${shareSearch}`
+  const signup = `/signin?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`
   if (!gist) return <div className="detail-screen">
     <ButtonLink variant="ghost" className="button subtle mobile-return" to={back}><ArrowLeft size={17} aria-hidden="true" />{t('back')}</ButtonLink>
     {current.error != null ? <ErrorNote error={current.error} retry={current.refresh} /> : <Loading />}
@@ -172,6 +210,25 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
   const canManage = owned || session?.user?.admin
   const object = view.data
   const tabs = ([{ name: 'files', icon: FileCode2 }, { name: 'history', icon: History }, { name: 'discussion', icon: MessageSquare }] as const).filter(entry => entry.name !== 'discussion' || session?.comments_enabled !== false)
+
+  function saveTask(filename: string, source: string, change: TaskChange) {
+    if (!gist || !canEditTasks || taskEdit || gist.files[filename] !== source) return
+    const content = applyTaskChange(source, change)
+    if (content === undefined) return
+    const body: GistInput = {
+      title: gist.title, description: gist.description, visibility: gist.visibility, topics: gist.topics,
+      files: { ...gist.files, [filename]: content }, revision: gist.revision, version: gist.version, expires_at: gist.expires_at,
+    }
+    void action(async () => {
+      setTaskEdit({ filename, content })
+      try {
+        current.setData(await api<Gist>(path, { method: 'PATCH', body }))
+        reloadList()
+      } finally {
+        setTaskEdit(undefined)
+      }
+    })
+  }
 
   function scheduleArchive() {
     const run = async () => {
@@ -196,7 +253,7 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
     <ButtonLink variant="ghost" className="button subtle mobile-return" to={back}><ArrowLeft size={17} aria-hidden="true" />{t('back')}</ButtonLink>
     <header className="detail-head">
       <div className="detail-main">
-        <div className="detail-owner"><Avatar name={gist.owner} small /> <Link to={`/library/public?owner=${encodeURIComponent(gist.owner)}`}>{gist.owner}</Link></div>
+        <div className="detail-owner"><Avatar name={gist.owner} small /> <Link to={userPath(gist.owner)}>{gist.owner}</Link></div>
         <h1>{gist.title}</h1>
         {gist.description && <p className="detail-description">{gist.description}</p>}
       </div>
@@ -214,11 +271,10 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
             <DropdownMenu.Item onClick={() => void action(async () => { await copyText(link); setNotice('copied') })} icon={<Link2 size={16} aria-hidden="true" />}>{t('share')}</DropdownMenu.Item>
             {gist.clone_url && <DropdownMenu.Item onClick={() => void action(async () => { await copyText(gist.clone_url!); setNotice('copied') })} icon={<Clipboard size={16} aria-hidden="true" />}>{t('clone')}</DropdownMenu.Item>}
             {gist.ssh_url && <DropdownMenu.Item onClick={() => void action(async () => { await copyText(gist.ssh_url!); setNotice('copied') })} icon={<Clipboard size={16} aria-hidden="true" />}>{t('cloneSsh')}</DropdownMenu.Item>}
-            {gist.visibility !== 'private' && <DropdownMenu.Item onClick={() => void action(async () => {
-              await copyText(`<iframe src="${location.origin}/embed/${encodeURIComponent(id)}" title="Nibble snippet" width="100%" height="400" loading="lazy"></iframe>`)
-              setNotice('copied')
-            })} icon={<Code2 size={16} aria-hidden="true" />}>{t('copyEmbed')}</DropdownMenu.Item>}
-            <DropdownMenu.Item onClick={() => void action(() => downloadFile(archiveUrl(id, revision), `${gist.title.replace(/[^\p{L}\p{N}._-]/gu, '-') || id}.zip`))} icon={<Download size={16} aria-hidden="true" />}>{t('download')}</DropdownMenu.Item>
+            {gist.visibility !== 'private' && <DropdownMenu.Item onClick={() => setEmbed(true)} icon={<Code2 size={16} aria-hidden="true" />}>{t('embedSnippet')}</DropdownMenu.Item>}
+            <DropdownMenu.Item onClick={() => void action(() => downloadFile(archiveUrl(id, diffRevision ?? revision), `${gist.title.replace(/[^\p{L}\p{N}._-]/gu, '-') || id}.zip`))} icon={<Download size={16} aria-hidden="true" />}>{t('download')}</DropdownMenu.Item>
+            <DropdownMenu.LinkItem render={<Link to={`${path}/stars`} />} icon={<Star size={16} aria-hidden="true" />}>{t('stargazers')} ({gist.stars})</DropdownMenu.LinkItem>
+            <DropdownMenu.LinkItem render={<Link to={`${path}/forks`} />} icon={<GitFork size={16} aria-hidden="true" />}>{t('forked')} ({gist.forks})</DropdownMenu.LinkItem>
             {session?.user && <DropdownMenu.Item disabled={saving} onClick={() => void action(async () => {
               const fork = await api<Gist>(`${path}/forks`, { method: 'POST' })
               navigate(`/gists/${encodeURIComponent(fork.id)}?scope=forked`)
@@ -247,37 +303,86 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
       {gist.topics.map(topic => <li key={topic}><Link to={`/library/${gist.visibility === 'public' ? 'public' : 'mine'}?topic=${encodeURIComponent(topic)}`}>{topic}</Link></li>)}
     </ul>}
     <nav className="detail-tabs" aria-label={gist.title}>
-      {tabs.map(({ name, icon: Icon }) => <button type="button" key={name} aria-current={tab === name ? 'page' : undefined} className={tab === name ? 'active' : ''} onClick={() => openTab(name)}><Icon size={17} aria-hidden="true" /><span>{t(name)}</span>{name === 'files' && <span className="tab-count">{gist.file_count}</span>}</button>)}
+      {tabs.map(({ name, icon: Icon }) => <button type="button" key={name} ref={tab === name ? activeTab : undefined} aria-current={tab === name ? 'page' : undefined} className={tab === name ? 'active' : ''} onClick={() => openTab(name)}><Icon size={17} aria-hidden="true" /><span>{t(name)}</span>{name === 'files' && <span className="tab-count">{gist.file_count}</span>}</button>)}
     </nav>
     <div className="tab-content">
       {notice && <Notice close={() => setNotice(undefined)}>{t(notice)}</Notice>}
       {error != null && <ErrorNote error={error} />}
-      {tab === 'history' ? <HistoryList id={id} select={ref => openTab('files', ref)} />
+      {tab === 'history' ? (diffRevision
+        ? <RevisionDiffPanel path={`${path}/revisions/${encodeURIComponent(diffRevision)}/diff`} revision={diffRevision} search={search} heading={diffHeading} />
+        : <HistoryList id={id} search={search} />)
         : tab === 'discussion' ? <Discussion id={id} session={session} archived={gist.archived} />
           : <>
             {revision && <Notice>{t('viewedRevision')} <code>{revision.slice(0, 12)}</code> <button className="text-button" type="button" onClick={() => openTab('files')}>{t('currentRevision')}</button></Notice>}
             {view.error != null && <ErrorNote error={view.error} retry={view.refresh} />}
             {view.loading && !object && <Loading />}
-            {object && Object.entries(object.files).map(([filename, content]) => <FilePanel key={`${revision || 'latest'}:${filename}`} id={id} filename={filename} content={content} revision={revision} />)}
+            {object && Object.entries(object.files).map(([filename, content]) => <FilePanel key={`${revision || 'latest'}:${filename}`}
+              id={id} filename={filename} revision={revision}
+              content={!revision && taskEdit?.filename === filename ? taskEdit.content : content}
+              tasks={canEditTasks && filePreviewKind(filename) === 'markdown'
+                ? { pending: saving, change: change => saveTask(filename, content, change) } : undefined} />)}
             {object?.binary_files?.map(filename => <BinaryPanel key={`${revision || 'latest'}:${filename}`} id={id} filename={filename} revision={revision} />)}
           </>}
     </div>
     <ConfirmDialog confirm={confirm} dismiss={() => setConfirm(null)} restoreFocus={() => more.current?.focus()} />
+    {gist.visibility !== 'private' && <EmbedDialog gist={gist} open={embed} dismiss={() => setEmbed(false)} copied={() => setNotice('copied')} restoreFocus={() => more.current?.focus()} />}
   </article>
 }
 
-function HistoryList({ id, select }: { id: string; select: (sha: string) => void }) {
+function HistoryList({ id, search }: { id: string; search: URLSearchParams }) {
   const { t, time } = usePreferences()
   const { data, error, loading, refresh } = useResource<Revision[]>(`${gistApi(id)}/commits`)
   if (error != null) return <ErrorNote error={error} retry={refresh} />
   if (loading || !data) return <Loading />
-  return data.length ? <ol className="revision-list">
-    {data.map(revision => <li key={revision.sha}><GitCommitHorizontal size={21} aria-hidden="true" /><div><div>{revision.message}</div><small>{revision.author} · <time dateTime={revision.date}>{time(revision.date)}</time></small></div><Button size="sm" className="button small" type="button" onClick={() => select(revision.sha)}><code>{revision.sha.slice(0, 8)}</code><ChevronRight size={14} aria-hidden="true" /></Button></li>)}
+  return data.length ? <ol className="revision-list" role="list">
+    {data.map(revision => {
+      const shortSha = revision.sha.slice(0, 8)
+      return <li key={revision.sha}>
+        <div className="revision-summary">
+          <GitCommitHorizontal size={21} aria-hidden="true" />
+          <div>
+            <div>{revision.message}</div>
+            <small><code>{shortSha}</code> · {revision.author} · <time dateTime={revision.date}>{time(revision.date)}</time></small>
+          </div>
+        </div>
+        <div className="cluster">
+          <ButtonLink size="sm" className="button small" to={{ search: detailSearch(search, 'history', revision.sha).toString() }} aria-label={`${t('viewDiff')} ${shortSha}`}>{t('viewDiff')}</ButtonLink>
+          <ButtonLink size="sm" className="button small" to={{ search: detailSearch(search, 'files', revision.sha).toString() }} aria-label={`${t('viewSnapshot')} ${shortSha}`}>{t('viewSnapshot')}</ButtonLink>
+        </div>
+      </li>
+    })}
   </ol> : <p className="quiet">{t('noRevisions')}</p>
+}
+
+function RevisionDiffPanel({ path, revision, search, heading }: {
+  path: string; revision: string; search: URLSearchParams; heading: RefObject<HTMLHeadingElement | null>
+}) {
+  const { t } = usePreferences()
+  const { data, error, loading, refresh } = useResource<RevisionDiff>(path)
+  const sha = data?.sha ?? revision
+  return <section className="revision-diff">
+    <header className="revision-diff-head">
+      <h2 ref={heading} tabIndex={-1}>{t('revisionDiff')} <code>{sha.slice(0, 8)}</code></h2>
+      <div className="cluster">
+        <ButtonLink size="sm" className="button small" to={{ search: detailSearch(search, 'history').toString() }}><ArrowLeft size={15} aria-hidden="true" />{t('backToRevisions')}</ButtonLink>
+        <ButtonLink size="sm" className="button small" to={{ search: detailSearch(search, 'files', sha).toString() }}>{t('viewSnapshot')}</ButtonLink>
+      </div>
+    </header>
+    {error != null && <ErrorNote error={error} retry={refresh} />}
+    {loading && <Loading />}
+    {data?.truncated && <p className="quiet" role="status">{t('truncatedDiff')}</p>}
+    {data && !data.patch && !data.truncated && <p className="quiet" role="status">{t('emptyDiff')}</p>}
+    {data?.patch && <div className="file-panel">
+      <div className="revision-patch" role="region" aria-label={t('revisionDiff')} tabIndex={0}>
+        <CodeBlock code={data.patch} language="diff" />
+      </div>
+    </div>}
+  </section>
 }
 
 function Discussion({ id, session, archived }: { id: string; session: Session | undefined; archived: boolean }) {
   const { t, time } = usePreferences()
+  const location = useLocation()
   const path = `${gistApi(id)}/comments`
   const entries = useResource<Comment[]>(path)
   const [body, setBody] = useState('')
@@ -286,6 +391,20 @@ function Discussion({ id, session, archived }: { id: string; session: Session | 
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<unknown>()
+  const commentHash = location.hash.startsWith('#comment-') ? location.hash : null
+  const linkedComment = commentHash ? entries.data?.find(comment => `#comment-${encodeURIComponent(comment.id)}` === commentHash) : undefined
+  const linkedId = linkedComment ? `comment-${linkedComment.id}` : undefined
+
+  useEffect(() => {
+    if (!linkedId) return
+    // The link may be opened before the asynchronous comments list is mounted.
+    const frame = requestAnimationFrame(() => {
+      const target = document.getElementById(linkedId)
+      target?.scrollIntoView({ block: 'start' })
+      target?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [linkedId, location.key])
 
   async function save(event: FormEvent, commentId?: Comment['id']) {
     event.preventDefault()
@@ -310,10 +429,19 @@ function Discussion({ id, session, archived }: { id: string; session: Session | 
   return <section className="discussion" aria-label={t('discussion')}>
     {entries.error != null && <ErrorNote error={entries.error} retry={entries.refresh} />}
     {entries.loading && !entries.data && <Loading />}
-    {entries.data?.length === 0 && <p className="quiet">{t('noComments')}</p>}
+    {commentHash && !linkedComment && entries.data && !entries.loading && entries.error == null
+      ? <p className="quiet" role="status">{t('commentUnavailable')}</p>
+      : entries.data?.length === 0 && <p className="quiet">{t('noComments')}</p>}
     {error != null && <ErrorNote error={error} />}
-    {entries.data?.map(comment => <article className="comment" key={comment.id}>
-      <div className="comment-header"><Avatar name={comment.author} small /><strong>{comment.author}</strong><time dateTime={comment.created_at}>{time(comment.created_at)}</time></div>
+    {entries.data?.map(comment => <article className="comment" key={comment.id} id={`comment-${comment.id}`} tabIndex={-1} data-linked={comment.id === linkedComment?.id || undefined}>
+      <div className="comment-header">
+        <Avatar name={comment.author} small /><strong>{comment.author}</strong>
+        <Link className="comment-link" to={{ search: location.search, hash: `#comment-${encodeURIComponent(comment.id)}` }}
+          aria-current={comment.id === linkedComment?.id ? 'location' : undefined}>
+          <span className="sr-only">{t('commentLink')} · {comment.author} · </span>
+          <time dateTime={comment.created_at}>{time(comment.created_at)}</time><Link2 size={14} aria-hidden="true" />
+        </Link>
+      </div>
       {editing === comment.id ? <form onSubmit={event => void save(event, comment.id)}>
         <label className="field"><span className="sr-only">{t('editComment')}</span><textarea value={editingBody} onChange={event => setEditingBody(event.target.value)} rows={3} required /> </label>
         <div className="form-actions"><Button className="button" type="button" onClick={() => setEditing(null)}>{t('cancel')}</Button><Button variant="primary" type="submit" className="button primary" disabled={pending}>{t('save')}</Button></div>
@@ -330,23 +458,8 @@ function Discussion({ id, session, archived }: { id: string; session: Session | 
       {session?.user ? <form className="comment-form" onSubmit={event => void save(event)}>
         <label className="field"><span>{t('writeComment')}</span><textarea value={body} onChange={event => setBody(event.target.value)} rows={4} required /></label>
         <div className="form-actions"><Button variant="primary" type="submit" className="button primary" disabled={pending || !body.trim()}>{t('postComment')}</Button></div>
-      </form> : <ButtonLink className="button" to={`/signin?next=${encodeURIComponent(location.pathname + location.search)}`}>{t('signIn')}</ButtonLink>}
+      </form> : <ButtonLink className="button" to={`/signin?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`}>{t('signIn')}</ButtonLink>}
     </>}
     <ConfirmDialog confirm={confirm} dismiss={() => setConfirm(null)} />
   </section>
-}
-
-export function Embed() {
-  const { id } = useParams()
-  const { t } = usePreferences()
-  const view = useResource<Gist>(id ? gistApi(id) : null)
-  if (view.error != null) return <ErrorNote error={view.error} retry={view.refresh} />
-  if (!view.data) return <Loading />
-  const gist = view.data
-  if (gist.visibility === 'private') return <Empty icon={<VideoOff size={24} />} title={t('notFound')} />
-  return <main className="embed">
-    <header><Link to={`/gists/${encodeURIComponent(gist.id)}`} target="_blank" rel="noreferrer"><Code2 size={18} aria-hidden="true" />{gist.title}<ArrowUpRight size={16} aria-hidden="true" /></Link></header>
-    {Object.entries(gist.files).map(([filename, content]) => <FilePanel key={filename} id={gist.id} filename={filename} content={content} embedded />)}
-    {gist.binary_files?.map(filename => <BinaryPanel key={filename} id={gist.id} filename={filename} embedded />)}
-  </main>
 }

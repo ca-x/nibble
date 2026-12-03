@@ -1,5 +1,5 @@
 export type User = { id: string | number; username: string; admin: boolean; email?: string; display_name?: string }
-export type Session = { user: User | null; registration_open: boolean; github_device_enabled: boolean; upload_enabled?: boolean; comments_enabled?: boolean; instance_name?: string; require_login?: boolean; oauth_providers?: { name: string; label: string }[] }
+export type Session = { user: User | null; gist_write: boolean; registration_open: boolean; github_device_enabled: boolean; upload_enabled?: boolean; comments_enabled?: boolean; instance_name?: string; require_login?: boolean; oauth_providers?: { name: string; label: string }[] }
 export type Visibility = 'public' | 'unlisted' | 'private'
 export type Scope = 'mine' | 'public' | 'starred' | 'forked'
 
@@ -38,6 +38,7 @@ export type GistInput = Pick<Gist, 'title' | 'description' | 'visibility' | 'top
   expires_at?: string | null
 }
 export type Revision = { sha: string; message: string; author: string; date: string }
+export type RevisionDiff = { sha: string; patch: string; truncated: boolean }
 export type Comment = { id: string | number; body: string; author: string; created_at: string }
 export type GitHubStatus = {
   enabled: boolean
@@ -66,13 +67,13 @@ export class ApiError extends Error {
   }
 }
 
-type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: unknown; signal?: AbortSignal }
+type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: unknown; signal?: AbortSignal; credentials?: RequestCredentials }
 
-export async function api<T>(path: string, { method = 'GET', body, signal }: Options = {}): Promise<T> {
+export async function api<T>(path: string, { method = 'GET', body, signal, credentials = 'same-origin' }: Options = {}): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method,
     signal,
-    credentials: 'same-origin',
+    credentials,
     headers: { Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   })

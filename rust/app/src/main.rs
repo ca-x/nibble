@@ -1,11 +1,13 @@
 mod auth;
 mod builtin_ssh;
+mod compat_api;
 mod config;
 mod db;
 mod error;
 mod gists;
 mod git;
 mod github;
+mod invite;
 mod oauth;
 mod oidc;
 mod totp;
@@ -143,9 +145,7 @@ async fn main() -> Result<()> {
         Some(Command::Admin {
             command: Admin::Reconcile,
         }) => {
-            let count = gists::reconcile(&app)
-                .await
-                .map_err(|error| anyhow::anyhow!("reconciliation failed: {error:?}"))?;
+            let count = reconcile(&app).await?;
             println!("Checked {count} repositories");
         }
         Some(Command::SshShell { .. }) => unreachable!("SSH mode returned before locking"),
@@ -157,9 +157,7 @@ async fn serve(app: App) -> Result<()> {
     auth::bootstrap(&app)
         .await
         .map_err(|error| anyhow::anyhow!("instance setup failed: {error:?}"))?;
-    gists::reconcile(&app)
-        .await
-        .map_err(|error| anyhow::anyhow!("Git reconciliation failed: {error:?}"))?;
+    reconcile(&app).await?;
     let sync = tokio::spawn(github::background(app.clone()));
     let ssh = builtin_ssh::listen(&app).await?;
     let metrics = if app.config.metrics_enabled {
@@ -228,12 +226,29 @@ async fn serve(app: App) -> Result<()> {
     result.context("serving HTTP")
 }
 
+async fn reconcile(app: &App) -> Result<usize> {
+    async fn push_options(app: &App) -> Result<()> {
+        transport::reconcile_push_options(app)
+            .await
+            .map_err(|error| anyhow::anyhow!("Git push options reconciliation failed: {error:?}"))
+    }
+    push_options(app).await?;
+    let count = gists::reconcile(app)
+        .await
+        .map_err(|error| anyhow::anyhow!("Git reconciliation failed: {error:?}"))?;
+    push_options(app).await?;
+    Ok(count)
+}
+
 fn router(app: App) -> Router {
     Router::new()
         .route("/healthcheck", get(health))
+        .route("/gists/by-name/{owner}/{repo}", get(gists::named_http))
         .merge(auth::routes())
+        .merge(compat_api::routes())
         .merge(gists::routes())
         .merge(github::routes())
+        .merge(invite::routes())
         .merge(oauth::routes())
         .merge(oidc::routes())
         .merge(totp::routes())

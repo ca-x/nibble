@@ -5,13 +5,14 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, gistApi } from './api'
 import type { GistSummary, Session, User } from './api'
+import { Invitations } from './invitations'
 import { usePreferences } from './preferences'
 import { Avatar, ConfirmDialog, ErrorNote, Loading, Notice, useResource, VisibilityLabel } from './ui'
 import type { ConfirmAction } from './ui'
 
 export function Administration({ session, refresh }: { session: Session | undefined; refresh: () => void }) {
   const { t, lang } = usePreferences()
-  const [screen, setScreen] = useState<'registration' | 'users' | 'snippets'>('registration')
+  const [screen, setScreen] = useState<'registration' | 'users' | 'snippets' | 'invitations'>('registration')
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
   const [error, setError] = useState<unknown>()
   const [busy, setBusy] = useState(false)
@@ -41,7 +42,7 @@ export function Administration({ session, refresh }: { session: Session | undefi
   return <>
     <h2>{t('administration')}</h2>
     <nav className="detail-tabs" aria-label={t('administration')}>
-      {(['registration', 'users', 'snippets'] as const).map(key => <button className={key === screen ? 'active' : undefined} type="button" key={key} aria-current={key === screen ? 'page' : undefined} onClick={() => { setScreen(key); setNotice(undefined) }}>{t(key)}</button>)}
+      {(['registration', 'users', 'snippets', 'invitations'] as const).map(key => <button className={key === screen ? 'active' : undefined} type="button" key={key} aria-current={key === screen ? 'page' : undefined} onClick={() => { setScreen(key); setNotice(undefined) }}>{t(key)}</button>)}
     </nav>
     {error != null && <ErrorNote error={error} />}
     {notice && <Notice close={() => setNotice(undefined)}>{notice}</Notice>}
@@ -75,6 +76,7 @@ export function Administration({ session, refresh }: { session: Session | undefi
         } })}><Trash2 size={16} aria-hidden="true" />{t('delete')}</Button></li>)}
       </ul>}
     </>}
+    {screen === 'invitations' && <Invitations />}
     <ConfirmDialog confirm={confirm} dismiss={() => setConfirm(null)} />
   </>
 }

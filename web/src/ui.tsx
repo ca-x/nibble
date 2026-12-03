@@ -20,29 +20,30 @@ export function ButtonLink({ to, target, onClick, variant = 'secondary', ...prop
   }} />
 }
 
-export function useResource<T>(path: string | null) {
+export function useResource<T>(path: string | null, credentials: RequestCredentials = 'same-origin') {
   const [version, setVersion] = useState(0)
-  const [cache, setCache] = useState<{ path: string; data?: T; error?: unknown; version: number }>()
+  const [cache, setCache] = useState<{ path: string; credentials: RequestCredentials; data?: T; error?: unknown; version: number }>()
 
   useEffect(() => {
     if (!path) return
     const controller = new AbortController()
-    api<T>(path, { signal: controller.signal }).then(data => {
-      if (!controller.signal.aborted) setCache({ path, data, version })
+    api<T>(path, { signal: controller.signal, credentials }).then(data => {
+      if (!controller.signal.aborted) setCache({ path, data, version, credentials })
     }).catch(error => {
       if (!controller.signal.aborted) setCache(previous => ({
-        path, error, version, data: previous?.path === path ? previous.data : undefined,
+        path, error, version, credentials,
+        data: previous?.path === path && previous.credentials === credentials ? previous.data : undefined,
       }))
     })
     return () => controller.abort()
-  }, [path, version])
+  }, [path, version, credentials])
 
   const refresh = useCallback(() => setVersion(current => current + 1), [])
   function setData(data: T) {
-    if (path) setCache({ path, data, version })
+    if (path) setCache({ path, data, version, credentials })
   }
 
-  const current = cache?.path === path ? cache : undefined
+  const current = cache?.path === path && cache.credentials === credentials ? cache : undefined
   return { data: current?.data, error: current?.error, loading: path !== null && current?.version !== version, refresh, setData }
 }
 
@@ -181,7 +182,7 @@ export async function copyText(value: string) {
   textarea.value = value
   textarea.style.position = 'fixed'
   textarea.style.left = '-9999px'
-  const modal = document.querySelector('dialog[open], [role="alertdialog"][data-open]')
+  const modal = document.querySelector('dialog[open], [aria-modal="true"][data-open]')
   ;(modal ?? document.body).append(textarea)
   try {
     textarea.select()

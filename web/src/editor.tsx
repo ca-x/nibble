@@ -6,7 +6,7 @@ import type { ChangeEvent, DragEvent, FormEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, gistApi } from './api'
 import type { Gist, GistInput, Visibility } from './api'
-import { FilePreview, filenameLanguage } from './files'
+import { FilePreview, filePreviewKind } from './files'
 import { usePreferences } from './preferences'
 import type { Message } from './preferences'
 import { ButtonLink, ErrorNote, Loading, useResource } from './ui'
@@ -158,8 +158,7 @@ function FileEditor({ file, update, remove }: { file: DraftFile; update: (patch:
   const { prefs, t } = usePreferences()
   const [preview, setPreview] = useState(false)
   const helpId = useId()
-  const language = filenameLanguage(file.name)?.name
-  const canPreview = language === 'Markdown' || language === 'CSV' || language === 'TSV'
+  const canPreview = Boolean(filePreviewKind(file.name))
   const showPreview = canPreview && preview
   const label = file.name.trim() ? `${t('fileContent')} (${file.name.trim()})` : t('fileContent')
 

@@ -30,6 +30,7 @@ pub(crate) struct Config {
     pub(crate) registration_open: bool,
     pub(crate) comments_enabled: bool,
     pub(crate) upload_enabled: bool,
+    pub(crate) ldap: Option<crate::auth::ldap::Config>,
     pub(crate) oidc_provider: Option<crate::oidc::Provider>,
     pub(crate) oauth_providers: Vec<crate::oauth::Provider>,
     pub(crate) github_client_id: Option<String>,
@@ -109,6 +110,7 @@ impl Config {
             registration_open: !parsed(value("disable-signup"), "disable-signup", false)?,
             comments_enabled: !parsed(value("disable-comments"), "disable-comments", false)?,
             upload_enabled: !parsed(value("disable-file-upload"), "disable-file-upload", false)?,
+            ldap: crate::auth::ldap::configure(value)?,
             oidc_provider: crate::oidc::provider(value)?,
             oauth_providers: crate::oauth::providers(value)?,
             github_client_id: value("github.device-client-id")

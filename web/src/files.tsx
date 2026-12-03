@@ -1,12 +1,18 @@
 import { Button, LinkButton } from '@cloudflare/kumo/components/button'
 import { lazy, Suspense, useState } from 'react'
-import { Braces, Copy, Download, File, FileCode2, FileText, Table2 } from 'lucide-react'
+import { BookOpen, Braces, Copy, Download, File, FileCode2, FileText, Table2, Workflow } from 'lucide-react'
 import { rawUrl } from './api'
 import { CodeBlock } from './code-block'
+import type { MarkdownTasks } from './markdown'
+import Mermaid from './mermaid'
 import { usePreferences } from './preferences'
+import { PreviewSource } from './preview-support'
 import { copyText, downloadFile, ErrorNote, Loading, Notice } from './ui'
 
 const Markdown = lazy(() => import('./markdown'))
+const Notebook = lazy(() => import('./notebook').catch(() => ({
+  default: ({ content }: { content: string }) => <PreviewSource content={content} kind="notebook" />,
+})))
 
 const languageNames: Record<string, { name: string; syntax: string; color: string }> = {
   rs: { name: 'Rust', syntax: 'rust', color: 'rust' },
@@ -29,16 +35,30 @@ const languageNames: Record<string, { name: string; syntax: string; color: strin
   sql: { name: 'SQL', syntax: 'sql', color: 'config' },
   csv: { name: 'CSV', syntax: '', color: 'data' },
   tsv: { name: 'TSV', syntax: '', color: 'data' },
+  ipynb: { name: 'Jupyter Notebook', syntax: 'json', color: 'data' },
+  mmd: { name: 'Mermaid', syntax: '', color: 'markup' },
   dockerfile: { name: 'Dockerfile', syntax: 'dockerfile', color: 'go' },
   diff: { name: 'Diff', syntax: 'diff', color: 'data' },
 }
 languageNames.tsx = { ...languageNames.ts, syntax: 'tsx' }
 languageNames.jsx = { ...languageNames.js, syntax: 'jsx' }
+languageNames.mermaid = languageNames.mmd
 
 export function filenameLanguage(filename: string | null | undefined) {
   const name = filename?.toLowerCase().split('/').at(-1)
   if (!name) return undefined
   return languageNames[name.split('.').at(-1) ?? '']
+}
+
+export function filePreviewKind(filename: string) {
+  switch (filenameLanguage(filename.trim())?.name) {
+    case 'Markdown': return 'markdown'
+    case 'CSV': return 'csv'
+    case 'TSV': return 'tsv'
+    case 'Jupyter Notebook': return 'notebook'
+    case 'Mermaid': return 'mermaid'
+    default: return undefined
+  }
 }
 
 function parseRows(source: string, separator: string) {
@@ -78,12 +98,15 @@ function FileCode({ content, filename }: { content: string; filename: string }) 
   </div>
 }
 
-export function FilePreview({ filename, content }: { filename: string; content: string }) {
-  const language = filenameLanguage(filename)?.name
+export function FilePreview({ filename, content, tasks }: { filename: string; content: string; tasks?: MarkdownTasks }) {
+  const kind = filePreviewKind(filename)
   const { t } = usePreferences()
   if (!content) return <p className="file-empty">{t('emptyFile')}</p>
-  if (language === 'Markdown') return <Suspense fallback={<Loading />}><Markdown content={content} /></Suspense>
-  const [header, ...rows] = parseRows(content, language === 'CSV' ? ',' : '\t')
+  if (kind === 'markdown') return <Suspense fallback={<Loading />}><Markdown content={content} tasks={tasks} /></Suspense>
+  if (kind === 'notebook') return <Suspense fallback={<Loading />}><Notebook content={content} /></Suspense>
+  if (kind === 'mermaid') return <Mermaid content={content} />
+  if (kind !== 'csv' && kind !== 'tsv') return <FileCode filename={filename} content={content} />
+  const [header, ...rows] = parseRows(content, kind === 'csv' ? ',' : '\t')
   if (!header) return <p className="file-empty">{t('emptyFile')}</p>
   return <div className="table-scroll" role="group" tabIndex={0} aria-label={filename}>
     <table className="data-table">
@@ -93,15 +116,14 @@ export function FilePreview({ filename, content }: { filename: string; content: 
   </div>
 }
 
-export function FilePanel({ id, filename, content, revision, embedded }: { id: string; filename: string; content: string; revision?: string; embedded?: boolean }) {
+export function FilePanel({ id, filename, content, revision, embedded, tasks }: { id: string; filename: string; content: string; revision?: string; embedded?: boolean; tasks?: MarkdownTasks }) {
   const { t } = usePreferences()
-  const [preview, setPreview] = useState(false)
+  const kind = filePreviewKind(filename)
+  const previewByDefault = kind === 'notebook' || kind === 'mermaid'
+  const [preview, setPreview] = useState(previewByDefault)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<unknown>()
-  const language = filenameLanguage(filename)
-  const csv = language?.name === 'CSV' || language?.name === 'TSV'
-  const markdownFile = language?.name === 'Markdown'
-  const Icon = csv ? Table2 : markdownFile ? FileText : FileCode2
+  const Icon = kind === 'csv' || kind === 'tsv' ? Table2 : kind === 'markdown' ? FileText : kind === 'notebook' ? BookOpen : kind === 'mermaid' ? Workflow : FileCode2
 
   async function copy() {
     setError(undefined)
@@ -113,11 +135,11 @@ export function FilePanel({ id, filename, content, revision, embedded }: { id: s
     }
   }
 
-  return <section className="file-panel" aria-label={filename}>
+  return <section className={previewByDefault ? 'file-panel file-panel-preview' : 'file-panel'} aria-label={filename}>
     <div className="file-bar">
       <h3><Icon size={17} aria-hidden="true" /><span>{filename}</span></h3>
       <div className="file-actions">
-        {(csv || markdownFile) && <Button variant="ghost" size="sm" className="button subtle small" type="button" aria-pressed={preview} onClick={() => setPreview(value => !value)}><Braces size={15} aria-hidden="true" />{t(preview ? 'code' : 'preview')}</Button>}
+        {kind && <Button variant="ghost" size="sm" className="button subtle small" type="button" aria-pressed={preview} onClick={() => setPreview(value => !value)}><Braces size={15} aria-hidden="true" />{t(preview ? 'code' : 'preview')}</Button>}
         <LinkButton size="sm" className="button small" href={rawUrl(id, filename, revision)} external>{t('raw')}</LinkButton>
         {!embedded && <Button variant="ghost" shape="square" size="sm" className="icon-button small download-file" type="button" aria-label={t('downloadFile')} title={t('downloadFile')} onClick={() => {
           const url = rawUrl(id, filename, revision)
@@ -128,7 +150,7 @@ export function FilePanel({ id, filename, content, revision, embedded }: { id: s
     </div>
     {copied && <Notice close={() => setCopied(false)}>{t('copied')}</Notice>}
     {error != null && <ErrorNote error={error} />}
-    {preview ? <FilePreview filename={filename} content={content} /> : <FileCode filename={filename} content={content} />}
+    {preview ? <FilePreview filename={filename} content={content} tasks={revision || embedded ? undefined : tasks} /> : <FileCode filename={filename} content={content} />}
   </section>
 }
 

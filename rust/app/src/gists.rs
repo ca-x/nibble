@@ -1,11 +1,13 @@
+mod discovery;
+
 use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
     body::Body,
-    extract::{DefaultBodyLimit, Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use sea_orm::{
@@ -25,7 +27,7 @@ use crate::{
 };
 
 const PAGE_SIZE: usize = 24;
-const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const SEARCH_BYTES: usize = 48 * 1024;
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, Default, PartialEq, Eq)]
@@ -79,6 +81,31 @@ struct Pending {
     edit: Edit,
     author: String,
     fork: Option<String>,
+    #[serde(default)]
+    files: IntentFiles,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum IntentFiles {
+    #[default]
+    Replace,
+    Keep,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntentRun {
+    FirstAttempt,
+    Resume,
+}
+
+/// A validated compatibility edit against the row used to merge the file patch.
+#[derive(Debug, Default)]
+pub(crate) struct CompatPatch {
+    pub(crate) title: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) visibility: Option<Visibility>,
+    pub(crate) files: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -122,6 +149,8 @@ struct ListQuery {
     topic: Option<String>,
     owner: Option<String>,
     page: Option<usize>,
+    user: Option<String>,
+    order: Option<String>,
     sort: Option<String>,
 }
 
@@ -144,6 +173,7 @@ pub(crate) fn routes() -> Router<App> {
         .route("/api/gists/{id}/star", get(status_star).put(toggle_star))
         .route("/api/gists/{id}/like", get(status_star).put(toggle_star))
         .route("/api/gists/{id}/forks", get(forks).post(fork))
+        .merge(discovery::routes())
         .route(
             "/api/gists/{id}/comments",
             get(list_comments).post(write_comment),
@@ -265,6 +295,51 @@ pub(crate) async fn can_read(app: &App, user: Option<&User>, row: &gist::Model) 
     Ok(())
 }
 
+/// Resolves old and canonical Git names to the stable Web route after checking visibility.
+pub(crate) async fn named_http(
+    State(app): State<App>,
+    Path((owner, repo)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    if !request.uri().path().starts_with("/gists/by-name/")
+        && matches!(
+            owner.as_str(),
+            "api" | "assets" | "embed" | "git" | "gists" | "library" | "settings"
+        )
+    {
+        return crate::frontend(request).await;
+    }
+    let (parts, _) = request.into_parts();
+    let redirect = async {
+        let owner = account::Entity::find()
+            .filter(account::Column::Username.eq(owner))
+            .one(&app.db)
+            .await?
+            .ok_or_else(Error::missing)?;
+        let row = crate::transport::resolve_repository(&app, &owner.id, &repo)
+            .await?
+            .ok_or_else(Error::missing)?;
+        let row = model(&app, &row.id).await?;
+        let user = auth::current(&app, &parts.headers).await?;
+        can_read(&app, user.as_ref(), &row).await?;
+        let mut target = format!("/gists/{}", row.id);
+        if let Some(query) = parts.uri.query() {
+            target.push('?');
+            target.push_str(query);
+        }
+        Ok::<_, Error>(
+            (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, target)]).into_response(),
+        )
+    }
+    .await;
+    let mut response = redirect.unwrap_or_else(IntoResponse::into_response);
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    response
+}
+
 pub(crate) fn can_write(user: &User, row: &gist::Model) -> Result<()> {
     user.allow("write")?;
     if user.is_owner(&row.owner_id) {
@@ -343,7 +418,9 @@ async fn summary(
         None => (false, None),
     };
     let origin = origin(app, headers);
-    let clone_url = format!("{origin}/git/{owner}/{}.git", row.id);
+    let canonical = crate::transport::canonical_name(app, &row.owner_id, &row.id).await?;
+    let clone_name = canonical.as_deref().unwrap_or(&row.id);
+    let clone_url = format!("{origin}/git/{owner}/{clone_name}.git");
     let ssh_url = (app.config.ssh_mode != "disabled").then(|| {
         let parsed = url::Url::parse(&origin).ok();
         let host = app
@@ -354,8 +431,8 @@ async fn summary(
             .unwrap_or("localhost");
         let login = app.config.ssh_user.as_deref().unwrap_or("git");
         format!(
-            "ssh://{login}@{host}:{}/{owner}/{}.git",
-            app.config.ssh_port, row.id
+            "ssh://{login}@{host}:{}/{owner}/{clone_name}.git",
+            app.config.ssh_port
         )
     });
     Ok(Summary {
@@ -459,18 +536,15 @@ async fn list_forked(
 }
 
 async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json<Value>> {
-    let user = auth::current(app, headers).await?;
-    let require_login = auth::gists_policy(app).await?;
-    if require_login && user.is_none() {
-        return Err(Error::unauthenticated());
-    }
-    if let Some(user) = &user {
-        user.allow("read")?;
-    }
+    let user = discovery::viewer(app, headers).await?;
     let scope = query.scope.as_deref().unwrap_or("public");
+    let topic = query.topic.map(|topic| topic.trim().to_lowercase());
     let mut rows = gist::Entity::find().filter(query_visible());
     match scope {
         "public" => rows = rows.filter(gist::Column::Visibility.eq("public")),
+        "topics" if topic.as_ref().is_some_and(|topic| !topic.is_empty()) => {
+            rows = rows.filter(discovery::listed(user.as_ref()));
+        }
         "mine" | "forked" => {
             let user = user.as_ref().ok_or_else(Error::unauthenticated)?;
             rows = rows.filter(gist::Column::OwnerId.eq(&user.id));
@@ -480,18 +554,15 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
         }
         "starred" => {
             let user = user.as_ref().ok_or_else(Error::unauthenticated)?;
-            let ids: Vec<String> = star::Entity::find()
-                .filter(star::Column::AccountId.eq(&user.id))
-                .all(&app.db)
-                .await?
-                .into_iter()
-                .map(|item| item.gist_id)
-                .collect();
-            rows = rows.filter(gist::Column::Id.is_in(ids)).filter(
+            rows = rows.filter(discovery::starred_by(Some(&user.id))).filter(
                 Condition::any()
                     .add(gist::Column::Visibility.ne("private"))
                     .add(gist::Column::OwnerId.eq(&user.id)),
             );
+        }
+        "stars" | "forks" | "profile" => {
+            rows = rows
+                .filter(discovery::feed(app, user.as_ref(), scope, query.user.as_deref()).await?);
         }
         _ => return Err(Error::bad("Unknown library filter")),
     }
@@ -503,15 +574,36 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
             .ok_or_else(Error::missing)?;
         rows = rows.filter(gist::Column::OwnerId.eq(account.id));
     }
-    let topic = query.topic.map(|topic| topic.trim().to_lowercase());
     let search = query.query.unwrap_or_default().to_lowercase();
     let search_terms: Vec<_> = search.split_whitespace().collect();
-    let rows = match query.sort.as_deref() {
-        Some("oldest") => rows.order_by_asc(gist::Column::UpdatedAt),
-        Some("name") => rows.order_by_asc(gist::Column::Title),
-        _ => rows.order_by_desc(gist::Column::UpdatedAt),
+    let discovery_feed = matches!(scope, "stars" | "forks" | "profile");
+    let sort = match (query.sort.as_deref(), discovery_feed, query.user.is_some()) {
+        (_, true, false) | (Some("created"), _, _) | (None, true, _) => gist::Column::CreatedAt,
+        (Some("name"), _, _) => gist::Column::Title,
+        _ => gist::Column::UpdatedAt,
     };
-    let results = rows.order_by_asc(gist::Column::Id).all(&app.db).await?;
+    let ascending = (query.user.is_some() || !discovery_feed)
+        && (query.order.as_deref() == Some("asc")
+            || matches!(query.sort.as_deref(), Some("oldest" | "name")));
+    let rows = if ascending {
+        rows.order_by_asc(sort)
+    } else {
+        rows.order_by_desc(sort)
+    }
+    .order_by_asc(gist::Column::Id);
+    let page = query.page.unwrap_or(1).max(1).saturating_sub(1) as u64;
+    if topic.is_none() && search_terms.is_empty() {
+        let pages = rows.paginate(&app.db, PAGE_SIZE as u64);
+        let total = pages.num_items().await?;
+        let mut result = Vec::new();
+        if page < total.div_ceil(PAGE_SIZE as u64) {
+            for row in pages.fetch_page(page).await? {
+                result.push(summary(app, headers, user.as_ref(), row).await?);
+            }
+        }
+        return Ok(Json(json!({"gists": result, "total": total})));
+    }
+    let results = rows.all(&app.db).await?;
     let filtered: Vec<_> = results
         .into_iter()
         .filter(|row| {
@@ -530,11 +622,10 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
         })
         .collect();
     let total = filtered.len();
-    let page = query.page.unwrap_or(1).max(1);
     let mut result = Vec::with_capacity(PAGE_SIZE.min(total));
     for row in filtered
         .into_iter()
-        .skip(page.saturating_sub(1).saturating_mul(PAGE_SIZE))
+        .skip((page as usize).saturating_mul(PAGE_SIZE))
         .take(PAGE_SIZE)
     {
         result.push(summary(app, headers, user.as_ref(), row).await?);
@@ -569,6 +660,27 @@ async fn create(
 pub(crate) async fn create_locked(
     app: &App,
     user: &User,
+    edit: Edit,
+    fork_of: Option<String>,
+    fixed_id: Option<String>,
+) -> Result<gist::Model> {
+    user.allow("write")?;
+    let edit = normalize(edit, fork_of.is_some())?;
+    create_intent_locked(app, user, edit, fork_of, fixed_id).await
+}
+
+/// Creates a Gist from an OpenGist request that has already passed wire validation.
+pub(crate) async fn create_compat_locked(
+    app: &App,
+    user: &User,
+    edit: Edit,
+) -> Result<gist::Model> {
+    create_intent_locked(app, user, edit, None, None).await
+}
+
+async fn create_intent_locked(
+    app: &App,
+    user: &User,
     mut edit: Edit,
     fork_of: Option<String>,
     fixed_id: Option<String>,
@@ -578,7 +690,6 @@ pub(crate) async fn create_locked(
         return Err(Error::unauthenticated());
     }
     edit.revision = None;
-    let edit = normalize(edit, fork_of.is_some())?;
     let id = fixed_id.unwrap_or_else(|| Uuid::new_v4().simple().to_string());
     if let Some(row) = gist::Entity::find_by_id(&id).one(&app.db).await? {
         if row.owner_id != user.id || row.deleted_at.is_some() {
@@ -612,6 +723,7 @@ pub(crate) async fn create_locked(
             edit,
             author: user.username.clone(),
             fork: fork_of,
+            files: IntentFiles::Replace,
         })?)),
     }
     .insert(&app.db)
@@ -657,21 +769,83 @@ pub(crate) async fn edit_locked(
             "This snippet contains binary files. Use Git to edit it.",
         ));
     }
-    edit.revision.clone_from(&row.revision);
     if edit.expires_at.is_none() {
         edit.expires_at.clone_from(&row.expires_at);
     }
     let edit = normalize(edit, false)?;
-    let mut active = gist::ActiveModel::from(row);
-    active.pending = Set(Some(serde_json::to_value(Pending {
+    claim_edit(app, user, row, edit, IntentFiles::Replace).await
+}
+
+/// Saves a compatibility patch with the version and revision of its merged snapshot.
+pub(crate) async fn edit_compat_locked(
+    app: &App,
+    user: &User,
+    row: gist::Model,
+    patch: CompatPatch,
+) -> Result<gist::Model> {
+    can_write(user, &row)?;
+    let (files, mode) = match patch.files {
+        Some(files) => (files, IntentFiles::Replace),
+        None => (BTreeMap::new(), IntentFiles::Keep),
+    };
+    let edit = Edit {
+        title: patch.title.unwrap_or_else(|| row.title.clone()),
+        description: patch.description.unwrap_or_else(|| row.description.clone()),
+        visibility: patch
+            .visibility
+            .unwrap_or_else(|| Visibility::parse(&row.visibility)),
+        topics: serde_json::from_value(row.topics.clone())?,
+        files,
+        message: String::new(),
+        archived: None,
+        revision: None,
+        version: None,
+        expires_at: row.expires_at.clone(),
+    };
+    claim_edit(app, user, row, edit, mode).await
+}
+
+async fn claim_edit(
+    app: &App,
+    user: &User,
+    mut row: gist::Model,
+    mut edit: Edit,
+    files: IntentFiles,
+) -> Result<gist::Model> {
+    edit.revision.clone_from(&row.revision);
+    let revision = row.revision.as_deref().ok_or_else(Error::missing)?;
+    let pending = serde_json::to_value(Pending {
         edit,
         author: user.username.clone(),
         fork: None,
-    })?));
-    finish(app, active.update(&app.db).await?).await
+        files,
+    })?;
+    let claimed = gist::Entity::update_many()
+        .set(gist::ActiveModel {
+            pending: Set(Some(pending.clone())),
+            ..Default::default()
+        })
+        .filter(gist::Column::Id.eq(&row.id))
+        .filter(gist::Column::Revision.eq(revision))
+        .filter(gist::Column::UpdatedAt.eq(&row.updated_at))
+        .filter(gist::Column::Pending.is_null())
+        .filter(gist::Column::DeletedAt.is_null())
+        .exec(&app.db)
+        .await?;
+    if claimed.rows_affected == 0 {
+        return Err(Error::conflict(
+            "This snippet changed. Reload it before saving.",
+        ));
+    }
+    row.pending = Some(pending);
+    finish_intent(app, row, IntentRun::FirstAttempt).await
 }
 
 async fn finish(app: &App, row: gist::Model) -> Result<gist::Model> {
+    finish_intent(app, row, IntentRun::Resume).await
+}
+
+async fn finish_intent(app: &App, row: gist::Model, run: IntentRun) -> Result<gist::Model> {
     let pending: Pending = serde_json::from_value(
         row.pending
             .clone()
@@ -703,11 +877,20 @@ async fn finish(app: &App, row: gist::Model) -> Result<gist::Model> {
             Err(error) => return Err(error),
         };
         let head = if let Some(head) = current {
-            let (actual, binary) = git.view_files(&id, Some(&head))?;
-            if fork_id.is_some() || (binary.is_empty() && actual == files) {
+            let at_expected = expected_git.as_deref() == Some(head.as_str());
+            if !at_expected
+                && (matches!(pending.files, IntentFiles::Keep) || run == IntentRun::FirstAttempt)
+            {
+                return Ok(None);
+            }
+            if fork_id.is_some() || matches!(pending.files, IntentFiles::Keep) {
                 head
             } else {
-                if expected_git.as_deref() != Some(head.as_str()) || !binary.is_empty() {
+                let (actual, binary) = git.view_files(&id, Some(&head))?;
+                if binary.is_empty() && actual == files {
+                    return Ok(Some((head, actual, binary)));
+                }
+                if !at_expected || !binary.is_empty() {
                     return Ok(None);
                 }
                 match git.commit_at(&id, &head, &files, &author, &message) {
@@ -742,6 +925,8 @@ async fn finish(app: &App, row: gist::Model) -> Result<gist::Model> {
         let mut active = gist::ActiveModel::from(row);
         active.pending = Set(None);
         let cleared = active.update(&app.db).await?;
+        crate::transport::reconcile_repository_push_options(app, &cleared.id).await?;
+        let cleared = model(app, &cleared.id).await?;
         if let Err(error) = project_head(app, cleared).await {
             tracing::warn!(?error, "Git conflict requires reconciliation");
         }
@@ -798,13 +983,7 @@ fn projection(
     active.preview_filename = Set(name.into());
     active.preview = Set(preview.chars().take(900).collect());
     active.search_text = Set(search);
-    let timestamp = chrono::Utc::now();
-    let previous = active.updated_at.as_ref();
-    let next = chrono::DateTime::parse_from_rfc3339(previous)
-        .ok()
-        .map(|value| value.with_timezone(&chrono::Utc) + chrono::Duration::milliseconds(1))
-        .map_or(timestamp, |minimum| timestamp.max(minimum));
-    active.updated_at = Set(next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    active.updated_at = Set(db::next_version(active.updated_at.as_ref()));
 }
 
 pub(crate) async fn refresh_locked(app: &App, row: gist::Model) -> Result<gist::Model> {
@@ -827,9 +1006,19 @@ async fn project_head(app: &App, row: gist::Model) -> Result<gist::Model> {
     })
     .await?;
     if let Some((head, files, binary)) = refreshed {
+        let id = row.id.clone();
+        let version = row.updated_at.clone();
         let mut active = gist::ActiveModel::from(row);
         projection(&mut active, head, &files, &binary);
-        return Ok(active.update(&app.db).await?);
+        gist::Entity::update_many()
+            .set(active)
+            .filter(gist::Column::Id.eq(&id))
+            .filter(gist::Column::UpdatedAt.eq(version))
+            .filter(gist::Column::Pending.is_null())
+            .filter(gist::Column::DeletedAt.is_null())
+            .exec(&app.db)
+            .await?;
+        return model(app, &id).await;
     }
     Ok(row)
 }
@@ -870,11 +1059,18 @@ async fn remove(
         can_write(&user, &row)?;
     }
     user.allow("write")?;
+    delete_locked(&app, row).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Commits the tombstone and related SQL cleanup before detaching the repository.
+pub(crate) async fn delete_locked(app: &App, row: gist::Model) -> Result<()> {
+    let id = row.id.clone();
     let tx = app.db.begin().await?;
     tombstone(&tx, row).await?;
     tx.commit().await?;
-    let _ = git_call(&app, move |git| git.remove(&id)).await;
-    Ok(StatusCode::NO_CONTENT)
+    let _ = git_call(app, move |git| git.remove(&id)).await;
+    Ok(())
 }
 
 pub(crate) async fn tombstone<C: sea_orm::ConnectionTrait>(db: &C, row: gist::Model) -> Result<()> {
@@ -1057,19 +1253,25 @@ async fn toggle_star(
     user.allow("write")?;
     let _guard = app.writer.lock().await;
     active_row(&app, &id, Some(&user)).await?;
-    let deleted = star::Entity::delete_by_id((id.clone(), user.id.clone()))
+    let starred = toggle_star_locked(&app, &id, &user).await?;
+    Ok(Json(json!({"starred": starred})))
+}
+
+/// Toggles the authenticated user's star under the shared writer lock.
+pub(crate) async fn toggle_star_locked(app: &App, id: &str, user: &User) -> Result<bool> {
+    let deleted = star::Entity::delete_by_id((id.to_owned(), user.id.clone()))
         .exec(&app.db)
         .await?;
     let starred = deleted.rows_affected == 0;
     if starred {
         star::ActiveModel {
-            gist_id: Set(id),
-            account_id: Set(user.id),
+            gist_id: Set(id.to_owned()),
+            account_id: Set(user.id.clone()),
         }
         .insert(&app.db)
         .await?;
     }
-    Ok(Json(json!({"starred": starred})))
+    Ok(starred)
 }
 
 async fn fork(
@@ -1080,6 +1282,19 @@ async fn fork(
     let user = auth::require(&app, &headers).await?;
     let _guard = app.writer.lock().await;
     let source = active_row(&app, &id, Some(&user)).await?;
+    let row = fork_locked(&app, &user, source).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(full(&app, &headers, Some(&user), row).await?),
+    ))
+}
+
+/// Forks an authorized source through the same persisted intent as Gist creation.
+pub(crate) async fn fork_locked(
+    app: &App,
+    user: &User,
+    source: gist::Model,
+) -> Result<gist::Model> {
     let edit = Edit {
         title: source.title,
         description: source.description,
@@ -1092,11 +1307,7 @@ async fn fork(
         version: None,
         expires_at: None,
     };
-    let row = create_locked(&app, &user, edit, Some(id), None).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(full(&app, &headers, Some(&user), row).await?),
-    ))
+    create_intent_locked(app, user, edit, Some(source.id), None).await
 }
 
 async fn forks(
@@ -1130,6 +1341,7 @@ struct Comment {
     body: String,
     author: String,
     created_at: String,
+    updated_at: String,
 }
 
 async fn present_comment(app: &App, comment: comment::Model) -> Result<Comment> {
@@ -1141,6 +1353,9 @@ async fn present_comment(app: &App, comment: comment::Model) -> Result<Comment> 
         id: comment.id,
         body: comment.body,
         author,
+        updated_at: comment
+            .updated_at
+            .unwrap_or_else(|| comment.created_at.clone()),
         created_at: comment.created_at,
     })
 }
@@ -1196,24 +1411,79 @@ async fn write_comment(
     if gist.archived {
         return Err(Error::conflict("This snippet is archived"));
     }
-    let row = comment::ActiveModel {
-        id: Set(Uuid::new_v4().to_string()),
-        gist_id: Set(id),
-        account_id: Set(user.id),
-        body: Set(comment_body(input)?),
-        created_at: Set(db::now()),
-    }
-    .insert(&app.db)
-    .await?;
+    let row = add_comment_locked(&app, &id, &user, comment_body(input)?).await?;
     Ok((StatusCode::CREATED, Json(present_comment(&app, row).await?)))
 }
 
-async fn find_comment(app: &App, id: String, comment_id: String) -> Result<comment::Model> {
+/// Inserts a validated comment under the writer lock, in posting order.
+pub(crate) async fn add_comment_locked(
+    app: &App,
+    id: &str,
+    user: &User,
+    body: String,
+) -> Result<comment::Model> {
+    let latest = comment::Entity::find()
+        .filter(comment::Column::GistId.eq(id))
+        .order_by_desc(comment::Column::CreatedAt)
+        .one(&app.db)
+        .await?;
+    let created_at = latest.map_or_else(db::now, |row| db::next_version(&row.created_at));
+    let row = comment::ActiveModel {
+        id: Set(Uuid::new_v4().to_string()),
+        gist_id: Set(id.to_owned()),
+        account_id: Set(user.id.clone()),
+        body: Set(body),
+        created_at: Set(created_at),
+        updated_at: Set(None),
+    }
+    .insert(&app.db)
+    .await?;
+    Ok(row)
+}
+
+/// Looks up a comment by both its identity and the Gist that owns it.
+pub(crate) async fn find_comment(app: &App, id: &str, comment_id: &str) -> Result<comment::Model> {
     comment::Entity::find_by_id(comment_id)
         .filter(comment::Column::GistId.eq(id))
         .one(&app.db)
         .await?
         .ok_or_else(Error::missing)
+}
+
+/// Publishes the body and edit time together and rejects a stale concurrent edit.
+pub(crate) async fn update_comment(
+    app: &App,
+    mut row: comment::Model,
+    body: String,
+) -> Result<comment::Model> {
+    let version = match row.updated_at.as_deref() {
+        Some(previous) => comment::Column::UpdatedAt.eq(previous),
+        None => comment::Column::UpdatedAt.is_null(),
+    };
+    let next = db::next_version(row.updated_at.as_deref().unwrap_or(&row.created_at));
+    let updated = comment::Entity::update_many()
+        .col_expr(
+            comment::Column::Body,
+            sea_orm::sea_query::Expr::value(&body),
+        )
+        .col_expr(
+            comment::Column::UpdatedAt,
+            sea_orm::sea_query::Expr::value(&next),
+        )
+        .filter(comment::Column::Id.eq(&row.id))
+        .filter(comment::Column::GistId.eq(&row.gist_id))
+        .filter(comment::Column::AccountId.eq(&row.account_id))
+        .filter(version)
+        .exec(&app.db)
+        .await?;
+    if updated.rows_affected != 1 {
+        return Err(Error::conflict(
+            "This comment changed. Reload it before editing.",
+        ));
+    }
+    row.body = body;
+    row.updated_at = Some(next);
+    Ok(row)
 }
 
 async fn read_comment(
@@ -1223,7 +1493,7 @@ async fn read_comment(
 ) -> Result<Json<Comment>> {
     comment_gist(&app, &headers, &id).await?;
     Ok(Json(
-        present_comment(&app, find_comment(&app, id, comment_id).await?).await?,
+        present_comment(&app, find_comment(&app, &id, &comment_id).await?).await?,
     ))
 }
 
@@ -1240,15 +1510,12 @@ async fn edit_comment(
     if gist.archived {
         return Err(Error::conflict("This snippet is archived"));
     }
-    let row = find_comment(&app, id, comment_id).await?;
+    let row = find_comment(&app, &id, &comment_id).await?;
     if row.account_id != user.id {
         return Err(Error::forbidden());
     }
-    let mut row = comment::ActiveModel::from(row);
-    row.body = Set(comment_body(input)?);
-    Ok(Json(
-        present_comment(&app, row.update(&app.db).await?).await?,
-    ))
+    let row = update_comment(&app, row, comment_body(input)?).await?;
+    Ok(Json(present_comment(&app, row).await?))
 }
 
 async fn delete_comment(
@@ -1260,7 +1527,7 @@ async fn delete_comment(
     let (gist, user) = comment_gist(&app, &headers, &id).await?;
     let user = user.ok_or_else(Error::unauthenticated)?;
     user.allow("write")?;
-    let row = find_comment(&app, id, comment_id).await?;
+    let row = find_comment(&app, &id, &comment_id).await?;
     if row.account_id != user.id && gist.owner_id != user.id && !user.admin {
         return Err(Error::forbidden());
     }

@@ -4,15 +4,18 @@ import { DropdownMenu } from '@cloudflare/kumo/components/dropdown'
 import { StrictMode, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowRight, ChevronDown, Code2, Command, Compass, Eye, EyeOff, GitFork, LibraryBig, LogOut, Plus, Search, Settings2, Star, X } from 'lucide-react'
-import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowRight, ChevronDown, Code2, Command, Compass, Eye, EyeOff, GitFork, LibraryBig, ListTree, LogOut, Plus, Search, Settings2, Star, X } from 'lucide-react'
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from './api'
 import type { Scope, Session, User } from './api'
+import { MfaForm, PasskeySignIn } from './auth/passkeys'
+import { Discovery, discoveryPath, GistDiscovery, UserDiscovery } from './discovery'
 import { Editor } from './editor'
 import { PreferenceProvider, usePreferences } from './preferences'
 import { Settings } from './settings'
 import { ButtonLink, Avatar, Empty, ErrorNote, Loading, ThemeButton, useResource } from './ui'
-import { Embed, Library, libraryScope, scopeLabels } from './workspace'
+import { Embed } from './embed'
+import { Library, libraryScope, scopeLabels } from './workspace'
 import './styles.css'
 
 const navItems = [
@@ -102,6 +105,7 @@ function Sidebar({ session, scope, settings }: { session: Session | undefined; s
       {navItems.filter(item => user || item.name === 'public').map(({ name, icon: Icon }) => <Link key={name} to={`/library/${name}`} aria-current={inLibrary && scope === name ? 'page' : undefined}>
         <Icon size={19} aria-hidden="true" /><span className={name === 'mine' ? 'desktop-name' : undefined}>{t(scopeLabels[name])}</span>{name === 'mine' && <span className="compact-name">{t('library')}</span>}
       </Link>)}
+      <NavLink to={discoveryPath}><ListTree size={19} aria-hidden="true" /><span>{t('directory')}</span></NavLink>
       <Link className="mobile-settings" to="/settings" aria-current={settings ? 'page' : undefined}><Settings2 size={19} aria-hidden="true" /><span>{t('settings')}</span></Link>
     </nav>
     <div className="sidebar-footer">
@@ -119,14 +123,43 @@ function safeNext(value: string | null) {
 function AuthPage({ register, session, logged }: { register: boolean; session: Session | undefined; logged: (user: User) => void }) {
   const { t, prefs, update } = usePreferences()
   const [search] = useSearchParams()
+  const location = useLocation()
   const go = useNavigate()
   const [show, setShow] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<unknown>()
   const authDestination = safeNext(search.get('next'))
+  const invitation = register ? new URLSearchParams(location.hash.slice(1)).get('invite') ?? search.get('code') : null
+  const completing = register && search.get('oauth') === 'register'
+  const pending = useResource<{ username: string; email: string }>(completing ? '/auth/oauth/register' : null)
   const challenge = !register && search.get('mfa') === 'totp'
-  const title = challenge ? 'twoFactorSignIn' : register ? 'signUp' : 'signIn'
-  const help = challenge ? 'twoFactorSignInHelp' : register ? 'registerPrompt' : 'signInPrompt'
+  const title = completing ? 'completeProviderRegistration' : challenge ? 'twoFactorSignIn' : register ? 'signUp' : 'signIn'
+  const help = completing ? 'confirmProviderProfile' : invitation ? 'invitedRegistration' : register ? 'registerPrompt' : 'signInPrompt'
+  const failure = pending.error ?? error
+  const status = failure instanceof Error && 'status' in failure ? failure.status : undefined
+  const showForm = !completing || (pending.data && status !== 401 && status !== 403)
+
+  async function beginProvider(name: string, invite: string) {
+    setLoading(true)
+    setError(undefined)
+    try {
+      const { authorization_url } = await api<{ authorization_url: string }>(`/auth/oauth/${encodeURIComponent(name)}/begin`, {
+        method: 'POST', body: { invite },
+      })
+      const link = document.createElement('a')
+      link.href = authorization_url
+      link.referrerPolicy = 'no-referrer'
+      link.click()
+    } catch (failure) {
+      setError(failure)
+      setLoading(false)
+    }
+  }
+
+  function onAuthenticated(user: User) {
+    logged(user)
+    go(authDestination, { replace: true })
+  }
 
   async function authorize(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -134,45 +167,63 @@ function AuthPage({ register, session, logged }: { register: boolean; session: S
     setError(undefined)
     const values = new FormData(event.currentTarget)
     try {
-      const result = challenge
-        ? await api<User>('/auth/mfa', { method: 'POST', body: { code: values.get('code') } })
-        : await api<User | { mfa_required: true }>(register ? '/auth/register' : '/auth/login', {
-          method: 'POST', body: { username: values.get('username'), password: values.get('credential') },
+      let result: User | { mfa_required: true }
+      if (completing) {
+        result = await api<User>('/auth/oauth/register', {
+          method: 'POST', body: { username: values.get('username'), email: values.get('email') },
         })
+      } else {
+        result = await api<User | { mfa_required: true }>(register ? '/auth/register' : '/auth/login', {
+          method: 'POST', body: { username: values.get('username'), password: values.get('credential'), invite: invitation ?? undefined },
+        })
+      }
       if ('mfa_required' in result) {
         go(`/signin?${new URLSearchParams({ mfa: 'totp', next: authDestination })}`, { replace: true })
         return
       }
-      logged(result)
-      go(authDestination, { replace: true })
+      onAuthenticated(result)
     } catch (failure) { setError(failure) } finally { setLoading(false) }
   }
 
   if (!session) return <div className="auth-screen"><Loading /></div>
   if (session.user) return <Navigate to={authDestination} replace />
-  if (register && !session.registration_open) return <Navigate to="/signin" replace />
+  if (register && !completing && !session.registration_open && !invitation) return <Navigate to="/signin" replace />
   const next = search.get('next') ? `?${new URLSearchParams({ next: authDestination })}` : ''
+  const passkeyEnabled = 'passkey_enabled' in session && session.passkey_enabled === true
   return <main className="auth-screen" id="main-content">
     <div className="auth-toolbar"><Brand name={session.instance_name} /><div className="cluster"><ThemeButton /><Button className="button" type="button" onClick={() => update({ lang: prefs.lang === 'en' ? 'zh' : 'en' })}>{prefs.lang === 'en' ? '简体中文' : 'English'}</Button></div></div>
     <section className="auth-form" aria-labelledby="auth-title">
       <div className="auth-mark" aria-hidden="true"><Code2 size={32} /></div>
       <h1 id="auth-title">{t(title)}</h1>
-      <p>{t(help)}</p>
-      <form onSubmit={event => void authorize(event)}>
-        {challenge ? <label className="field"><span>{t('authenticatorCode')}</span><Input name="code" autoComplete="one-time-code" autoCapitalize="off" spellCheck={false} required maxLength={64} /></label> : <>
+      {showForm && !challenge && <p>{t(help)}</p>}
+      {!register && !challenge && search.get('oauth') === 'signup-unavailable' && <p role="alert">{t('providerSignupUnavailable')}</p>}
+      {pending.loading && <Loading />}
+      {showForm && !challenge && <form method="post" onSubmit={event => void authorize(event)}>
+        {completing && pending.data ? <>
+          <label className="field"><span>{t('username')}</span><Input name="username" autoComplete="username" autoCorrect="off" autoCapitalize="none" spellCheck={false} required minLength={2} maxLength={39} defaultValue={pending.data.username} /></label>
+          <label className="field"><span>{t('providerEmailOptional')}</span><Input name="email" type="email" autoComplete="email" maxLength={254} defaultValue={pending.data.email} /></label>
+        </> : <>
         <label className="field"><span>{t('username')}</span><Input name="username" autoComplete="username" autoCapitalize="off" required maxLength={64} /></label>
         <div className="field"><label htmlFor="auth-credential">{t('password')}</label><span className="credential-input">
           <Input id="auth-credential" name="credential" type={show ? 'text' : 'password'} autoComplete={register ? 'new-password' : 'current-password'} required minLength={register ? 8 : undefined} />
           <Button variant="ghost" shape="square" className="icon-button" type="button" onClick={() => setShow(value => !value)} title={t(show ? 'hidePassword' : 'showPassword')} aria-label={t(show ? 'hidePassword' : 'showPassword')}>{show ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}</Button>
         </span></div>
         </>}
-        {error != null && <ErrorNote error={error} />}
-        <Button variant="primary" type="submit" className="button primary" disabled={loading}>{t(loading ? 'loading' : title)}<ArrowRight size={17} aria-hidden="true" /></Button>
-      </form>
+        <Button variant="primary" type="submit" className="button primary" disabled={loading}>{t(loading ? 'loading' : completing ? 'signUp' : title)}<ArrowRight size={17} aria-hidden="true" /></Button>
+      </form>}
+      {failure != null && (completing && status === 403 ? <p role="alert">{t('providerSignupUnavailable')}</p>
+        : completing && status === 401 ? <p role="alert">{t('providerSignupExpired')}</p>
+        : completing && status === 409 ? <p role="alert">{t('providerSignupConflict')}</p>
+        : <ErrorNote error={failure} />)}
+      {challenge && <MfaForm onAuthenticated={onAuthenticated} />}
+      {!register && !challenge && passkeyEnabled && <PasskeySignIn onAuthenticated={onAuthenticated} disabled={loading} />}
       {challenge && <p className="auth-other"><Link to={`/signin?${new URLSearchParams({ next: authDestination })}`}>{t('backToSignIn')}</Link></p>}
-      {!challenge && (register || session.registration_open) && <p className="auth-other">{t(register ? 'existingAccount' : 'missingAccount')} <Link to={`${register ? '/signin' : '/signup'}${next}`}>{t(register ? 'signIn' : 'signUp')}</Link></p>}
-      {!challenge && !register && !!session.oauth_providers?.length && <div className="auth-providers">
-        {session.oauth_providers.map(provider => <LinkButton key={provider.name} className="button" href={`/oauth/${encodeURIComponent(provider.name)}`}>{t('providerSignIn')} {provider.label}<ArrowRight size={16} aria-hidden="true" /></LinkButton>)}
+      {completing && <p className="auth-other"><Link to={`/signin${next}`}>{t('backToSignIn')}</Link></p>}
+      {!challenge && !completing && (register || session.registration_open) && <p className="auth-other">{t(register ? 'existingAccount' : 'missingAccount')} <Link to={`${register ? '/signin' : '/signup'}${next}`}>{t(register ? 'signIn' : 'signUp')}</Link></p>}
+      {!challenge && !completing && !!session.oauth_providers?.length && <div className="auth-providers">
+        {session.oauth_providers.map(provider => invitation
+          ? <Button key={provider.name} className="button" type="button" disabled={loading} onClick={() => void beginProvider(provider.name, invitation)}>{t('providerSignIn')} {provider.label}<ArrowRight size={16} aria-hidden="true" /></Button>
+          : <LinkButton key={provider.name} className="button" href={`/oauth/${encodeURIComponent(provider.name)}`}>{t('providerSignIn')} {provider.label}<ArrowRight size={16} aria-hidden="true" /></LinkButton>)}
       </div>}
     </section>
   </main>
@@ -187,6 +238,7 @@ function App() {
   const { t } = usePreferences()
   const session = useResource<Session>('/session')
   const location = useLocation()
+  const userDirectory = useMatch(`${discoveryPath}/users`)
   const search = new URLSearchParams(location.search)
   const routeScope = location.pathname.match(/^\/library\/([^/]+)/)?.[1]
   const scope = libraryScope(routeScope ?? search.get('scope'), session.data)
@@ -211,18 +263,22 @@ function App() {
   if (session.error != null && !session.data) return <section className="session-error"><Brand /><ErrorNote error={session.error} retry={session.refresh} /></section>
   if (location.pathname === '/signin' || location.pathname === '/signup') return <AuthPage key={location.pathname} register={location.pathname === '/signup'} session={session.data} logged={setUser} />
 
-  if (session.data?.require_login && !user && !settings) return <Navigate to={`/signin?next=${encodeURIComponent(location.pathname + location.search)}`} replace />
+  if (session.data?.require_login && !user && !settings) return <Navigate to={`/signin?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`} replace />
 
   return <div className="app-shell">
     <a className="skip-link" href="#main-content">{t('skip')}</a>
-    <Header user={user} onLogout={logout} scope={scope} searchValue={search.get('q') ?? ''} name={session.data?.instance_name} />
+    <Header user={user} onLogout={logout} scope={scope} searchValue={userDirectory ? '' : search.get('q') ?? ''} name={session.data?.instance_name} />
     <div className={`app-grid${settings ? ' settings-active' : ''}`}>
       <Sidebar session={session.data} scope={scope} settings={settings} />
       <main id="main-content" className="app-main" tabIndex={-1}>
         {session.loading && !session.data ? <Loading /> : <Routes>
           <Route path="/" element={<Library session={session.data} />} />
           <Route path="/library/:scope" element={<Library session={session.data} />} />
+          <Route path={`${discoveryPath}/:section?`} element={<Discovery />} />
+          <Route path={`${discoveryPath}/users/:username/:section?`} element={<UserDiscovery />} />
           <Route path="/gists/:id" element={<Library session={session.data} />} />
+          <Route path="/gists/:id/stars" element={<GistDiscovery kind="stars" />} />
+          <Route path="/gists/:id/forks" element={<GistDiscovery kind="forks" />} />
           <Route path="/gists/:id/edit" element={<RequireUser user={user}><Editor allowUpload={session.data?.upload_enabled} /></RequireUser>} />
           <Route path="/new" element={<RequireUser user={user}><Editor allowUpload={session.data?.upload_enabled} /></RequireUser>} />
           <Route path="/settings" element={<Settings session={session.data} onUser={setUser} refresh={session.refresh} />} />
@@ -235,4 +291,4 @@ function App() {
 }
 
 const root = document.getElementById('root')
-if (root) createRoot(root).render(<StrictMode><PreferenceProvider><BrowserRouter><App /></BrowserRouter></PreferenceProvider></StrictMode>)
+if (root) createRoot(root).render(<StrictMode><BrowserRouter><PreferenceProvider><App /></PreferenceProvider></BrowserRouter></StrictMode>)

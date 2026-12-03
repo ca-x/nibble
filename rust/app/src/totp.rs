@@ -13,8 +13,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
 use rand::{RngCore, rngs::OsRng};
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, Schema, Set,
-    TransactionTrait,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, QuerySelect,
+    QueryTrait, Schema, Set, TransactionTrait,
     sea_query::{Expr, OnConflict},
 };
 use serde::{Deserialize, Serialize};
@@ -297,19 +297,86 @@ pub(crate) async fn challenge(app: &App, user: &User) -> Result<Option<HeaderVal
     Ok(Some(cookie))
 }
 
+async fn pending_on(
+    db: &impl ConnectionTrait,
+    digest: &str,
+    now: i64,
+) -> Result<Option<pending_login::Model>> {
+    Ok(pending_login::Entity::find()
+        .filter(pending_login::Column::Digest.eq(digest))
+        .filter(pending_login::Column::ExpiresAt.gt(now))
+        .one(db)
+        .await?)
+}
+
+/// Resolves the verified primary login shared by the TOTP and Passkey flows.
+pub(crate) async fn passkey_pending_account(
+    app: &App,
+    headers: &HeaderMap,
+) -> Result<Option<String>> {
+    let Some(token) = pending_token(headers) else {
+        return Ok(None);
+    };
+    let Some(pending) =
+        pending_on(&app.db, &digest("login", "", token), Utc::now().timestamp()).await?
+    else {
+        return Ok(None);
+    };
+    let valid = active_factor(&app.db, &pending.account_id)
+        .await?
+        .is_some_and(|factor| factor.generation == pending.factor_generation);
+    Ok(valid.then_some(pending.account_id))
+}
+
+/// Consumes the primary login inside the transaction that records the Passkey and session.
+pub(crate) async fn consume_passkey_pending(
+    db: &sea_orm::DatabaseTransaction,
+    headers: &HeaderMap,
+    account_id: &str,
+) -> Result<()> {
+    let token = pending_token(headers).ok_or_else(Error::unauthenticated)?;
+    consume_pending(db, account_id, &digest("login", "", token)).await
+}
+
+async fn consume_pending(
+    db: &sea_orm::DatabaseTransaction,
+    account_id: &str,
+    digest: &str,
+) -> Result<()> {
+    let generation = factor::Entity::find()
+        .select_only()
+        .column(factor::Column::Generation)
+        .filter(factor::Column::AccountId.eq(account_id))
+        .filter(factor::Column::Enabled.eq(true));
+    let deleted = pending_login::Entity::delete_many()
+        .filter(pending_login::Column::AccountId.eq(account_id))
+        .filter(pending_login::Column::Digest.eq(digest))
+        .filter(pending_login::Column::ExpiresAt.gt(Utc::now().timestamp()))
+        .filter(pending_login::Column::FactorGeneration.in_subquery(generation.into_query()))
+        .exec(db)
+        .await?;
+    if deleted.rows_affected != 1 {
+        return Err(Error::unauthenticated());
+    }
+    Ok(())
+}
+
 async fn finish_login(
     State(app): State<App>,
     headers: HeaderMap,
     Json(input): Json<Code>,
 ) -> Result<Response> {
     let token = pending_token(&headers).ok_or_else(Error::unauthenticated)?;
-    let transaction = app.db.begin().await?;
-    let now = Utc::now().timestamp();
-    let pending = pending_login::Entity::find()
-        .filter(pending_login::Column::Digest.eq(digest("login", "", token)))
-        .filter(pending_login::Column::ExpiresAt.gt(now))
-        .one(&transaction)
+    let digest = digest("login", "", token);
+    let initial = pending_on(&app.db, &digest, Utc::now().timestamp())
         .await?
+        .ok_or_else(Error::unauthenticated)?;
+    let transaction = app.db.begin().await?;
+    let user = User::from(auth::lock_account(&transaction, &initial.account_id).await?);
+    let now = Utc::now().timestamp();
+    let pending = pending_on(&transaction, &digest, now)
+        .await?
+        .filter(|item| item.account_id == user.id)
         .ok_or_else(Error::unauthenticated)?;
     let row = active_factor(&transaction, &pending.account_id)
         .await?
@@ -329,25 +396,13 @@ async fn finish_login(
             hashes
         }
     };
-    let user = crate::db::account::Entity::find_by_id(pending.account_id.clone())
-        .one(&transaction)
-        .await?
-        .map(User::from)
-        .ok_or_else(Error::unauthenticated)?;
     let result = accepted_update(&row, proof, recovery)?
         .exec(&transaction)
         .await?;
     check_updated(result.rows_affected)?;
-    let deleted = pending_login::Entity::delete_many()
-        .filter(pending_login::Column::AccountId.eq(pending.account_id))
-        .filter(pending_login::Column::Digest.eq(pending.digest))
-        .exec(&transaction)
-        .await?;
-    if deleted.rows_affected != 1 {
-        return Err(Error::unauthenticated());
-    }
+    consume_pending(&transaction, &user.id, &digest).await?;
     let cookie = auth::new_session_on(&app, &user, &transaction).await?;
-    let expired = pending_cookie(&app, "", 0)?;
+    let expired = clear_pending_cookie(&app)?;
     // A database failure before commit must leave both the recovery code and login reusable.
     transaction.commit().await?;
     let mut response = no_store(user);
@@ -651,6 +706,10 @@ fn pending_cookie(app: &App, token: &str, seconds: i64) -> Result<HeaderValue> {
     ))?)
 }
 
+pub(crate) fn clear_pending_cookie(app: &App) -> Result<HeaderValue> {
+    pending_cookie(app, "", 0)
+}
+
 fn no_store<T: Serialize>(value: T) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
@@ -683,7 +742,8 @@ mod tests {
     }
 
     async fn test_database() -> Result<DatabaseConnection> {
-        let mut options = ConnectOptions::new("sqlite::memory:");
+        let url = std::env::var("NIBBLE_DB_URI").unwrap_or_else(|_| "sqlite::memory:".into());
+        let mut options = ConnectOptions::new(url);
         options.max_connections(1);
         let db = Database::connect(options).await?;
         migrate(&db).await?;
@@ -787,6 +847,68 @@ mod tests {
         record_failure(&db, &current, later).await?;
         let next = active_factor(&db, id).await?.ok_or_else(Error::missing)?;
         assert_eq!(next.failed_attempts, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn passkey_consumes_only_the_current_unexpired_primary_login() -> Result<()> {
+        let db = test_database().await?;
+        let active: factor::ActiveModel = sample()?.into();
+        let active = active.insert(&db).await?;
+        let token = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(&format!("{COOKIE}={token}"))?,
+        );
+        let now = Utc::now().timestamp();
+        let pending = pending_login::ActiveModel {
+            account_id: Set(active.account_id.clone()),
+            digest: Set(digest("login", "", &token)),
+            factor_generation: Set(active.generation.clone()),
+            expires_at: Set(now + CHALLENGE_SECONDS),
+        };
+        pending.clone().insert(&db).await?;
+        let tx = db.begin().await?;
+        assert!(
+            consume_passkey_pending(&tx, &headers, "other-account")
+                .await
+                .is_err_and(|e| e.is_unauthenticated())
+        );
+        consume_passkey_pending(&tx, &headers, &active.account_id).await?;
+        tx.rollback().await?;
+        let tx = db.begin().await?;
+        consume_passkey_pending(&tx, &headers, &active.account_id).await?;
+        tx.commit().await?;
+        let tx = db.begin().await?;
+        assert!(
+            consume_passkey_pending(&tx, &headers, &active.account_id)
+                .await
+                .is_err_and(|e| e.is_unauthenticated())
+        );
+        tx.rollback().await?;
+        for pending in [
+            pending_login::ActiveModel {
+                factor_generation: Set("stale generation".into()),
+                ..pending.clone()
+            },
+            pending_login::ActiveModel {
+                expires_at: Set(now),
+                ..pending
+            },
+        ] {
+            pending.insert(&db).await?;
+            let tx = db.begin().await?;
+            assert!(
+                consume_passkey_pending(&tx, &headers, &active.account_id)
+                    .await
+                    .is_err_and(|e| e.is_unauthenticated())
+            );
+            tx.rollback().await?;
+            pending_login::Entity::delete_by_id(active.account_id.clone())
+                .exec(&db)
+                .await?;
+        }
         Ok(())
     }
 }

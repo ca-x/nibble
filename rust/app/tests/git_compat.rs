@@ -11,8 +11,8 @@ use std::thread;
 
 use anyhow::{Context, Result, ensure};
 use git::{
-    GitHttpOperation, GitHttpRequest, GitService, GitSshIo, GitStore, GitStoreError,
-    parse_ssh_command,
+    GitHttpOperation, GitHttpRequest, GitService, GitSshIo, GitStore, GitStoreError, PushContext,
+    ReceivedPush, Revision, RevisionDiff, git_name, parse_ssh_command,
 };
 
 fn snapshot(files: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -93,7 +93,7 @@ fn creates_edits_and_reads_immutable_snapshots() -> Result<()> {
     );
     assert_eq!(store.read("first", None, "README.md")?, b"new\n");
 
-    let history = store.history("first")?;
+    let history: Vec<Revision> = store.history("first")?;
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].sha, next);
     assert_eq!(history[0].author, "Bob");
@@ -363,6 +363,30 @@ fn mixed_git_tree_can_be_viewed_and_binary_blobs_stay_byte_exact() -> Result<()>
     for path in [b"nested/invalid.bin".as_slice(), b"nul.txt"] {
         assert!(archive.windows(path.len()).any(|name| name == path));
     }
+    let diff: RevisionDiff = store
+        .revision_diff("mixed", &current, &current)?
+        .context("new binary files in the Git history")?;
+    assert_eq!(diff.sha, current);
+    assert!(
+        diff.patch
+            .contains("Binary files /dev/null and b/nul.txt differ")
+    );
+    assert!(!diff.patch.contains('\0'));
+    assert!(!diff.truncated);
+    Ok(())
+}
+
+#[test]
+fn revision_diff_bounds_large_output_at_a_line_boundary() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = GitStore::new(directory.path().to_owned());
+    let source = "A long but ordinary line of text.\n".repeat(4_000);
+    store.create("long", &snapshot(&[("long.txt", &source)]), "Alice")?;
+    let sha = store.head("long")?;
+    let diff = store.revision_diff("long", &sha, &sha)?.context("patch")?;
+    assert!(diff.truncated);
+    assert!(diff.patch.ends_with("+A long but ordinary line of text.\n"));
+    assert!(diff.patch.len() <= 80 * 1024);
     Ok(())
 }
 
@@ -373,6 +397,14 @@ fn packet(payload: &[u8], output: &mut Vec<u8>) -> Result<()> {
 }
 
 fn send_pack(directory: &Path, branch: &str) -> Result<(String, Vec<u8>)> {
+    send_pack_with_options(directory, branch, &[])
+}
+
+fn send_pack_with_options(
+    directory: &Path,
+    branch: &str,
+    options: &[&str],
+) -> Result<(String, Vec<u8>)> {
     let oid = git_text(directory, &["rev-parse", "HEAD"])?;
     let mut pack = Command::new("git")
         .current_dir(directory)
@@ -384,17 +416,132 @@ fn send_pack(directory: &Path, branch: &str) -> Result<(String, Vec<u8>)> {
     writeln!(pack.stdin.take().context("pack stdin")?, "{oid}")?;
     let pack = checked(pack.wait_with_output()?)?;
     let mut request = Vec::new();
+    let capabilities = if options.is_empty() {
+        "report-status"
+    } else {
+        "report-status push-options"
+    };
     packet(
         format!(
-            "{} {oid} refs/heads/{branch}\0 report-status\n",
+            "{} {oid} refs/heads/{branch}\0 {capabilities}\n",
             "0".repeat(40)
         )
         .as_bytes(),
         &mut request,
     )?;
     request.extend_from_slice(b"0000");
+    if !options.is_empty() {
+        for option in options {
+            packet(option.as_bytes(), &mut request)?;
+        }
+        request.extend_from_slice(b"0000");
+    }
     request.extend_from_slice(&pack);
     Ok((oid, request))
+}
+
+#[test]
+fn accepted_push_options_survive_restart_and_require_a_git_receipt() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("repos");
+    let store = GitStore::new(root.clone());
+    store.init_empty("receipt")?;
+    let client = directory.path().join("client");
+    fs::create_dir(&client)?;
+    initial_worktree(&client)?;
+    let started_at = chrono::DateTime::parse_from_rfc3339("2026-12-02T12:00:00Z")?.to_utc();
+    let (oid, body) = send_pack_with_options(
+        &client,
+        "master",
+        &[
+            "title=old",
+            "unknown=a",
+            "title=Test title",
+            "description=x = y",
+            "url=New-Name",
+            "visibility=private",
+            "topics=rust dev-ops",
+            "expire=1day",
+        ],
+    )?;
+    let response = store.http(
+        "receipt",
+        GitHttpRequest {
+            operation: GitHttpOperation::Rpc(GitService::ReceivePack),
+            protocol: None,
+            content_type: Some("application/x-git-receive-pack-request"),
+            content_encoding: None,
+            body: &body,
+            push_context: Some(PushContext {
+                owner_id: "owner".into(),
+                version: "v1".into(),
+                started_at,
+            }),
+        },
+    )?;
+    assert!(String::from_utf8_lossy(&response.body).contains("ok refs/heads/master"));
+    assert_eq!(store.head("receipt")?, oid);
+    let assert_receipt = |receipt: &ReceivedPush| {
+        assert_eq!(receipt.id, "receipt");
+        assert_eq!(receipt.context.version, "v1");
+        assert_eq!(receipt.options.name, git_name("New-Name"));
+        assert_eq!(receipt.options.title.as_deref(), Some("Test title"));
+        assert_eq!(receipt.options.description.as_deref(), Some("x = y"));
+        assert_eq!(receipt.options.visibility, Some("private"));
+        assert_eq!(
+            receipt.options.topics,
+            Some(vec!["rust".into(), "dev-ops".into()])
+        );
+        assert_eq!(
+            receipt.options.expires_at,
+            Some(started_at + chrono::Duration::days(1))
+        );
+    };
+    assert_receipt(&response.push.context("missing push receipt")?);
+    let restarted = GitStore::new(root.clone());
+    let receipts = restarted.recover_push_options()?;
+    let [receipt] = receipts.as_slice() else {
+        anyhow::bail!("expected exactly one recovery receipt");
+    };
+    assert_receipt(receipt);
+    let journal = fs::read_dir(root.join(".push-options/receipt"))?
+        .next()
+        .context("journal directory")??
+        .path();
+    fs::rename(journal.join("accepted"), journal.join("test-saved-receipt"))?;
+    assert!(restarted.recover_push_options()?.is_empty());
+    assert!(
+        journal.join("options").is_file(),
+        "unproven intent should remain for investigation"
+    );
+    fs::rename(journal.join("test-saved-receipt"), journal.join("accepted"))?;
+    receipts
+        .into_iter()
+        .next()
+        .context("missing receipt")?
+        .acknowledge(&restarted)?;
+    assert!(restarted.recover_push_options()?.is_empty());
+
+    let rejected = store.http(
+        "receipt",
+        GitHttpRequest {
+            operation: GitHttpOperation::Rpc(GitService::ReceivePack),
+            protocol: None,
+            content_type: Some("application/x-git-receive-pack-request"),
+            content_encoding: None,
+            body: &body,
+            push_context: Some(PushContext {
+                owner_id: "owner".into(),
+                version: "v2".into(),
+                started_at,
+            }),
+        },
+    )?;
+    assert_eq!(rejected.status, 200);
+    assert!(String::from_utf8_lossy(&rejected.body).contains("ng refs/heads/master"));
+    assert!(rejected.push.is_none());
+    assert!(restarted.recover_push_options()?.is_empty());
+    Ok(())
 }
 
 fn initial_worktree(directory: &Path) -> Result<()> {
@@ -423,6 +570,7 @@ fn smart_http_advertises_protocols_and_accepts_a_native_git_pack() -> Result<()>
                 content_type,
                 content_encoding,
                 body,
+                push_context: None,
             },
         )
     };
@@ -602,7 +750,7 @@ fn ssh_only_accepts_a_restricted_target_and_transfers_pack_bytes() -> Result<()>
     let client = directory.path().join("client");
     fs::create_dir(&client)?;
     initial_worktree(&client)?;
-    let (oid, body) = send_pack(&client, "feature")?;
+    let (oid, body) = send_pack_with_options(&client, "feature", &["title=Sent over SSH"])?;
     let input = directory.path().join("git-input");
     let output = directory.path().join("git-output");
     fs::write(&input, body)?;
@@ -616,8 +764,16 @@ fn ssh_only_accepts_a_restricted_target_and_transfers_pack_bytes() -> Result<()>
             stdout: fs::File::create(&output)?.into(),
             stderr: Stdio::inherit(),
         },
+        Some(PushContext {
+            owner_id: "owner".into(),
+            version: "metadata-v1".into(),
+            started_at: chrono::Utc::now(),
+        }),
     )?;
-    assert!(status.success());
+    assert!(status.status.success());
+    let push = status.push.context("SSH push options receipt")?;
+    assert_eq!(push.options.title.as_deref(), Some("Sent over SSH"));
+    push.acknowledge(&store)?;
     assert!(String::from_utf8_lossy(&fs::read(&output)?).contains("ok refs/heads/feature\n"));
     assert_eq!(store.head_optional("test")?.as_deref(), Some(oid.as_str()));
 
@@ -631,8 +787,9 @@ fn ssh_only_accepts_a_restricted_target_and_transfers_pack_bytes() -> Result<()>
             stdout: fs::File::create(&output)?.into(),
             stderr: Stdio::inherit(),
         },
+        None,
     )?;
-    assert!(status.success());
+    assert!(status.status.success());
     let advertisement = fs::read(&output)?;
     let advertisement = std::str::from_utf8(&advertisement)?;
     assert!(advertisement.contains(&format!("{oid} HEAD")));

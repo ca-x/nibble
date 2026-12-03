@@ -1,6 +1,6 @@
 [package]
 name = "nibble"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -13,9 +13,11 @@ anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
+hmac = "0.12"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 httpdate = "1"
+ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-ring"] }
 mime_guess = "2"
 openidconnect = { version = "4.1", default-features = false, features = ["reqwest"] }
 percent-encoding = "2"
@@ -31,12 +33,15 @@ sha2 = "0.10"
 subtle = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "process", "sync", "time", "io-util", "fs"] }
+tokio-util = { version = "0.7", features = ["io"] }
 totp-rs = { version = "5.7", features = ["otpauth"] }
 tower-http = { version = "0.6", features = ["trace", "compression-gzip"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
+webauthn-rs = { version = "0.6.2", default-features = false, features = ["conditional-ui", "danger-allow-state-serialisation"] }
+webauthn-rs-proto = "0.6.2"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

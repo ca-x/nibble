@@ -9,6 +9,7 @@ import { api } from './api'
 import type { DeviceCode, DeviceStatus, GitHubStatus, PullResult, Session, SshKey, Token, TokenScope, User } from './api'
 import { usePreferences } from './preferences'
 import { Administration } from './administration'
+import { PasskeySettings } from './auth/passkeys'
 import { AuthenticatorSettings } from './totp'
 import type { Language, Theme } from './preferences'
 import { ButtonLink, Avatar, ConfirmDialog, copyText, Empty, ErrorNote, Loading, Notice, useResource } from './ui'
@@ -152,7 +153,7 @@ function Security() {
     {error != null && <ErrorNote error={error} />}
     {saved && <Notice close={() => setSaved(false)}>{t('saved')}</Notice>}
     <Button variant="primary" type="submit" className="button primary" disabled={saving}>{t('changePassword')}</Button>
-  </form><AuthenticatorSettings /></>
+  </form><AuthenticatorSettings /><PasskeySettings /></>
 }
 
 function Credentials({ kind }: { kind: 'tokens' | 'ssh-keys' }) {

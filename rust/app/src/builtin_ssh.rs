@@ -342,6 +342,7 @@ async fn execute(
     let git = Arc::clone(&app.git);
     let id = row.id.clone();
     let service = command.service;
+    let context = write.then(|| transport::push_context(&row));
     let mut child = tokio::task::spawn_blocking(move || {
         git.ssh(
             &id,
@@ -352,6 +353,7 @@ async fn execute(
                 stdout: git_stdout.into(),
                 stderr: git_stderr.into(),
             },
+            context,
         )
     });
     let wait = async {
@@ -370,16 +372,23 @@ async fn execute(
         output.data(pipe_input(ssh_output)),
         output.extended_data(1, pipe_input(ssh_error)),
     );
-    let status = status??;
+    let result = status??;
+    if let Some(push) = result.push {
+        transport::publish_push_options(app, push)
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!("Git push metadata pending reconciliation: {error:?}")
+            })?;
+    }
     if write
-        && status.success()
+        && result.status.success()
         && let Err(error) = transport::refresh(app, row).await
     {
         tracing::warn!(?error, "Git SSH write requires metadata reconciliation");
     }
     stdout?;
     stderr?;
-    Ok(status)
+    Ok(result.status)
 }
 
 async fn copy_input(mut channel: ChannelReadHalf, pipe: PipeWriter) -> io::Result<()> {
