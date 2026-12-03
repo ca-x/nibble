@@ -89,6 +89,7 @@ pub(crate) struct App {
     oauth: Arc<oauth::Flows>,
     oidc: Arc<oidc::Flows>,
     shares: Arc<shares::Checks>,
+    search: Arc<gists::Search>,
     writer: Arc<Mutex<()>>,
     account_writer: Arc<Mutex<()>>,
     password_checks: Arc<Semaphore>,
@@ -99,6 +100,7 @@ impl App {
         let db = db::connect(&config).await?;
         let git = GitStore::new(config.data_dir.join("repos"));
         let gitlab = gitlab::Gitlab::new(config.gitlab_base_url.clone())?;
+        let search = gists::Search::new(config.search_embeddings.clone())?;
         Ok(Self {
             git: Arc::new(git),
             config: Arc::new(config),
@@ -109,6 +111,7 @@ impl App {
             oauth: Arc::default(),
             oidc: Arc::default(),
             shares: Arc::default(),
+            search: Arc::new(search),
             writer: Arc::default(),
             account_writer: Arc::default(),
             password_checks: Arc::new(Semaphore::new(4)),

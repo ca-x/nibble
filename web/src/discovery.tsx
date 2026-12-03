@@ -119,7 +119,7 @@ function DirectoryNav({ label, links }: { label: string; links: Array<{ to: stri
 
 function Identity({ user }: { user: UserIdentity }) {
   const displayName = preferredName(user.username, user.display_name)
-  return <><Avatar name={displayName} /><span className="discovery-label">
+  return <><Avatar username={user.username} /><span className="discovery-label">
     <strong>{displayName}</strong>
     {displayName !== user.username && <span className="discovery-secondary">@{user.username}</span>}
   </span></>
@@ -265,7 +265,7 @@ export function UserDiscovery() {
   const label = active === 'stars' ? text.userStars : active === 'forks' ? text.userForks : text.profile
   return <div className="discovery-screen page-width">
     <header className="discovery-profile">
-      <Avatar name={displayName} />
+      <Avatar username={user.username} />
       <div>
         <h1>{displayName}</h1>
         <p className="discovery-secondary">@{user.username} · <time dateTime={user.created_at}>{text.joined} {date(user.created_at)}</time></p>

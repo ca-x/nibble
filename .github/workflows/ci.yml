@@ -28,12 +28,12 @@ jobs:
           npm ci
           npm run build
       - name: Install Rust
-        run: rustup toolchain install 1.89.0 --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
       - name: Check formatting and lint
         run: |
-          cargo +1.89.0 fmt --all -- --check
-          cargo +1.89.0 clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo +1.97.1 fmt --all -- --check
+          cargo +1.97.1 clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Run Rust tests
-        run: cargo +1.89.0 test --locked --workspace --all-features
+        run: cargo +1.97.1 test --locked --workspace --all-features
       - name: Check container entrypoint scripts
         run: shellcheck docker/*.sh scripts/*.sh

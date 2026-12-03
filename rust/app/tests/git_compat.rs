@@ -341,6 +341,9 @@ fn mixed_git_tree_can_be_viewed_and_binary_blobs_stay_byte_exact() -> Result<()>
     );
     assert_eq!(store.view_files("mixed", Some(&current))?, expected);
     assert_eq!(store.view_files("mixed", None)?, expected);
+    assert_eq!(store.search_files("mixed", &current, 8, 8)?, text);
+    assert!(store.search_files("mixed", &current, 7, 32)?.is_empty());
+    assert!(store.search_files("mixed", &current, 32, 7)?.is_empty());
     assert_eq!(
         store.view_files("mixed", Some(&previous))?,
         (text, Vec::new())

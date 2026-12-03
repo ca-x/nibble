@@ -1,8 +1,8 @@
 [package]
 name = "nibble"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.97.1"
 license = "Apache-2.0"
 repository = "https://github.com/ca-x/nibble"
 description = "Self-hosted Git snippets with GitHub and GitLab sync"
@@ -14,6 +14,8 @@ argon2 = "0.5"
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
 hmac = "0.12"
+hawdb-core = { version = "=0.42.0", default-features = false }
+hawdb-search = { version = "=0.42.0", default-features = false, features = ["full-text-search"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 httpdate = "1"

@@ -45,7 +45,7 @@ export default function SyntaxHighlight(props: HighlightProps) {
   return highlighter ? <HighlightedCode {...props} highlighter={highlighter} /> : props.fallback
 }
 
-function HighlightedCode({ code, language, className, scrollLabel, fallback, highlighter }: HighlightProps & { highlighter: Highlighter }) {
+function HighlightedCode({ code, language, className, scrollLabel, targetLine, fallback, highlighter }: HighlightProps & { highlighter: Highlighter }) {
   const transformers = useMemo<ShikiTransformer[]>(() => [{
     pre(node) {
       if (className) this.addClassToHast(node, className)
@@ -54,7 +54,10 @@ function HighlightedCode({ code, language, className, scrollLabel, fallback, hig
         node.properties.ariaLabel = scrollLabel
       }
     },
-  }], [className, scrollLabel])
+    line(node, line) {
+      if (line === targetLine) this.addClassToHast(node, 'search-target-line')
+    },
+  }], [className, scrollLabel, targetLine])
   const highlighted = useShikiHighlighter(code, language, themes, {
     highlighter,
     defaultColor: false,

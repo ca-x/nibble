@@ -1,6 +1,6 @@
 {
   "name": "nibble-web",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -17,6 +17,7 @@
     "@codemirror/view": "6.44.2",
     "@lezer/highlight": "1.2.5",
     "@phosphor-icons/react": "2.1.10",
+    "boring-avatars": "2.0.4",
     "lucide-react": "^0.577.0",
     "mermaid": "11.17.2",
     "qrcode": "^1.5.4",

@@ -14,6 +14,7 @@ use tower::ServiceExt;
 use crate::{App, config::Config, db, gists, reconcile, router, transport};
 
 mod identity_brand;
+mod search;
 
 pub(super) async fn fixture() -> anyhow::Result<(TempDir, App)> {
     let root = tempfile::tempdir()?;

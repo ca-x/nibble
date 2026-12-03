@@ -95,7 +95,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-        run: rustup toolchain install 1.89.0 --profile minimal --target "$TARGET"
+        run: rustup toolchain install 1.97.1 --profile minimal --target "$TARGET"
       - name: Install musl compiler
         if: runner.os == 'Linux'
         run: |
@@ -105,7 +105,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo +1.89.0 build --locked --release -p nibble --target "$TARGET"
+        run: cargo +1.97.1 build --locked --release -p nibble --target "$TARGET"
       - name: Smoke-test and package the binary
         shell: bash
         env:

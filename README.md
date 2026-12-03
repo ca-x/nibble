@@ -23,14 +23,14 @@ The screenshots show `v0.1.0`.
 
 ## Run with Docker
 
-Run the `v0.3.1` image from GitHub Container Registry.
+Run the `v0.3.2` image from GitHub Container Registry.
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.3.1
+  ghcr.io/ca-x/nibble:v0.3.2
 ```
 
 Open `http://localhost:6157`. The first local account becomes the administrator. Remove the `2222` port mapping and set `OG_SSH_GIT_ENABLED=disabled` if you only use Git over HTTP. The `latest` tag tracks the latest stable GitHub release.
@@ -90,7 +90,20 @@ Set options in YAML or with environment variables. For the same key, Nibble chec
 
 Nibble accesses SQLite, PostgreSQL, and MySQL through SeaORM. Database URLs use `postgres://user@host/database` or `mysql://user@host/database`. With SQLite the database lives alongside the Git repositories and installation key in the data directory. Use one active Nibble instance per data directory. Back up the database, repositories and key at the same point. Stop writes during the snapshot, or use coordinated snapshots if the database is external.
 
-The database schema is at version 8. Nibble records completed upgrades and rejects databases written by a newer schema. Git stores file bytes and history. SeaORM stores current permissions, metadata and synchronization state. [Data and version design](docs/design.md)
+The database schema is at version 9. Nibble records completed upgrades and rejects databases written by a newer schema. Git stores file bytes and history. SeaORM stores current permissions, metadata and synchronization state. [Data and version design](docs/design.md)
+
+## Semantic search
+
+Keyword search works out of the box. For hybrid search, pull an embedding model on a trusted Ollama instance, then use the YAML below or set `NIBBLE_SEARCH_OLLAMA_URL`, `NIBBLE_SEARCH_EMBEDDING_MODEL`, and `NIBBLE_SEARCH_EMBEDDING_VERSION`.
+
+```yaml
+search:
+  ollama-url: http://127.0.0.1:11434
+  embedding-model: bge-m3
+  embedding-version: "1"
+```
+
+Set `embedding-version` to identify your deployment's model weights. Change it and restart Nibble when the weights change. Adjust the cosine floor with `search.min-similarity` or `NIBBLE_SEARCH_MIN_SIMILARITY` (default `0.35`). The first search starts indexing in the background. Keyword search remains available during the build and provider outages. Nibble sends search terms and indexed text to the configured service. Include private and unlisted snippets in their owner's semantic search by explicitly setting `search.embed-private: true` or `NIBBLE_SEARCH_EMBED_PRIVATE=true`. [Search design and limits](docs/design.md#片段搜索与定位)
 
 ## Sign-in and account security
 
@@ -118,7 +131,7 @@ Open the actions menu on a private snippet and choose **Create share link**. Set
 
 ## Build from source
 
-Install Rust 1.89 or later, Node.js 24, npm and Git 2.28 or later.
+Install Rust 1.97.1 or later, Node.js 24, npm and Git 2.28 or later.
 
 ```sh
 npm --prefix web ci

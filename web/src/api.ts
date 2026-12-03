@@ -34,8 +34,9 @@ export type GistSummary = {
   ssh_url?: string | null
 }
 
+export type SearchMatch = { filename: string; line: number | null; end_line?: number; preview: string }
 export type Gist = GistSummary & { files: Record<string, string>; binary_files?: string[] }
-export type GistListing = { gists: GistSummary[]; total: number }
+export type GistListing = { gists: (GistSummary & { matches?: SearchMatch[] })[]; total: number; search_mode?: 'keyword' | 'hybrid' | 'indexing' | 'unavailable' | 'refreshing' }
 export type GistInput = Pick<Gist, 'title' | 'description' | 'visibility' | 'topics' | 'files'> & {
   revision?: string | null
   version?: string | null

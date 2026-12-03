@@ -24,7 +24,7 @@ export const grammars = {
 }
 
 export type CodeLanguage = keyof typeof grammars
-export type HighlightProps = { code: string; language: CodeLanguage; className?: string; scrollLabel?: string; fallback: ReactElement }
+export type HighlightProps = { code: string; language: CodeLanguage; className?: string; scrollLabel?: string; targetLine?: number; fallback: ReactElement }
 
 const aliases = new Map<string, CodeLanguage>([
   ['bash', 'shellscript'], ['sh', 'shellscript'], ['shell', 'shellscript'], ['zsh', 'shellscript'],
@@ -44,14 +44,20 @@ function supportedLanguage(hint: string | undefined): CodeLanguage | undefined {
   return aliases.get(candidate)
 }
 
-export function CodeBlock({ code, language, className, scrollLabel }: { code: string; language?: string; className?: string; scrollLabel?: string }) {
+export function CodeBlock({ code, language, className, scrollLabel, targetLine }: { code: string; language?: string; className?: string; scrollLabel?: string; targetLine?: number }) {
   const access = scrollLabel ? { role: 'region', tabIndex: 0, 'aria-label': scrollLabel } : {}
-  const fallback = <pre className={className} {...access}><code>{code}</code></pre>
+  const lines = targetLine ? code.split('\n') : undefined
+  const source = targetLine && lines && targetLine <= lines.length ? <>
+    {targetLine > 1 && lines.slice(0, targetLine - 1).join('\n') + '\n'}
+    <span className="search-target-line">{lines[targetLine - 1]}</span>
+    {targetLine < lines.length && '\n' + lines.slice(targetLine).join('\n')}
+  </> : code
+  const fallback = <pre className={className} {...access}><code>{source}</code></pre>
   const syntax = supportedLanguage(language)
   if (!syntax || !code || code.length > maxHighlightedCharacters || code.split('\n', maxHighlightedLines + 1).length > maxHighlightedLines) {
     return fallback
   }
   return <Suspense fallback={fallback}>
-    <Highlight key={`${syntax}\0${code}`} code={code} language={syntax} className={className} scrollLabel={scrollLabel} fallback={fallback} />
+    <Highlight key={`${syntax}\0${code}`} code={code} language={syntax} className={className} scrollLabel={scrollLabel} targetLine={targetLine} fallback={fallback} />
   </Suspense>
 }

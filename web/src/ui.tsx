@@ -1,6 +1,7 @@
 import { Button, LinkButton } from '@cloudflare/kumo/components/button'
 import type { LinkButtonProps } from '@cloudflare/kumo/components/button'
 import { Dialog } from '@cloudflare/kumo/components/dialog'
+import BoringAvatar from 'boring-avatars'
 import { AlertCircle, Archive, EyeOff, Globe2, LoaderCircle, Lock, Moon, Sun, X } from 'lucide-react'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
@@ -87,9 +88,17 @@ export function Empty({ icon, title, children }: { icon: ReactNode; title: strin
   </div>
 }
 
-export function Avatar({ name, small = false }: { name: string; small?: boolean }) {
-  const initials = Array.from(name).slice(0, 2).join('').toUpperCase()
-  return <span className={`avatar${small ? ' avatar-small' : ''}`} aria-hidden="true">{initials || 'N'}</span>
+const avatarColors = ['#dce7ff', '#bfc8ff', '#ddd6fe', '#a8e6df', '#5146a1']
+
+export function Avatar({ username, small = false }: { username: string; small?: boolean }) {
+  return <BoringAvatar
+    name={username}
+    variant="beam"
+    colors={avatarColors}
+    className={`avatar${small ? ' avatar-small' : ''}`}
+    aria-hidden="true"
+    focusable="false"
+  />
 }
 
 export function VisibilityLabel({ visibility, archived }: { visibility: Visibility; archived?: boolean }) {

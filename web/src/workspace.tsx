@@ -7,7 +7,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { api, archiveUrl, gistApi, preferredName } from './api'
 import { EmbedDialog } from './embed'
 import { GitLabLinkDialog } from './gitlab-settings'
-import type { Comment, Gist, GistInput, GistListing, GistSummary, GitHubStatus, GitLabLink, GitLabStatus, Revision, RevisionDiff, Scope, Session } from './api'
+import type { Comment, Gist, GistInput, GistListing, GistSummary, GitHubStatus, GitLabLink, GitLabStatus, Revision, RevisionDiff, Scope, SearchMatch, Session } from './api'
 import { CodeBlock } from './code-block'
 import { userPath } from './discovery'
 import { BinaryPanel, FilePanel, filePreviewKind, filenameLanguage } from './files'
@@ -21,8 +21,6 @@ import type { ConfirmAction } from './ui'
 
 export const scopeLabels = { mine: 'my', public: 'explore', starred: 'starred', forked: 'forked' } as const
 const defaultCount = 24
-
-type Order = 'recent' | 'oldest' | 'name'
 
 export function libraryScope(scope: string | null | undefined, session: Session | undefined): Scope {
   return scope === 'mine' || scope === 'public' || scope === 'starred' || scope === 'forked'
@@ -45,13 +43,33 @@ function SnippetRow({ gist, href, selected }: { gist: GistSummary; href: string;
   </Link>
 }
 
+function SearchMatches({ gist, matches, detailQuery, selected }: { gist: GistSummary; matches: SearchMatch[]; detailQuery: URLSearchParams; selected: boolean }) {
+  const [current] = useSearchParams()
+  return <ul className="snippet-matches">
+    {matches.map(({ filename, line, end_line, preview }) => {
+      const params = new URLSearchParams(detailQuery)
+      if (gist.revision) params.set('revision', gist.revision)
+      params.set('file', filename)
+      if (line !== null) params.set('line', String(line))
+      const active = selected && current.get('revision') === gist.revision && current.get('file') === filename
+        && current.get('line') === (line === null ? null : String(line))
+      return <li key={`${line ?? ''}:${end_line ?? ''}:${filename}:${preview}`}>
+        <Link to={`/gists/${encodeURIComponent(gist.id)}?${params}`} aria-current={active ? 'location' : undefined}>
+          <span className="snippet-match-location"><FileCode2 size={14} aria-hidden="true" /><span>{filename}</span>{line !== null && <span className="snippet-match-line">:{line}{end_line && end_line > line ? `–${end_line}` : ''}</span>}</span>
+          {preview && <code>{preview}</code>}
+        </Link>
+      </li>
+    })}
+  </ul>
+}
+
 export function Library({ session }: { session: Session | undefined }) {
   const { t, lang } = usePreferences()
   const { id, scope: routeScope } = useParams()
   const [search, setSearch] = useSearchParams()
-  const order = (search.get('sort') || 'recent') as Order
   const scope = libraryScope(routeScope ?? search.get('scope'), session)
   const query = search.get('q')?.trim() || ''
+  const order = search.get('sort') || (query ? 'relevance' : 'recent')
   const topic = search.get('topic') || ''
   const owner = search.get('owner') || ''
   const page = Math.max(1, Number.parseInt(search.get('page') || '1', 10) || 1)
@@ -59,9 +77,17 @@ export function Library({ session }: { session: Session | undefined }) {
   if (query) filters.set('query', query)
   if (topic) filters.set('topic', topic)
   if (owner) filters.set('owner', owner)
-  if (order !== 'recent') filters.set('sort', order)
+  if (order !== 'relevance' && (query || order !== 'recent')) filters.set('sort', order)
   const list = useResource<GistListing>(`/gists?${filters}`)
   const listData = list.data?.gists ?? []
+  const searchMode = query ? list.data?.search_mode : undefined
+  const searchPending = searchMode === 'indexing' || searchMode === 'refreshing'
+  const { refresh: refreshSearch, loading: searchLoading } = list
+  useEffect(() => {
+    if (!searchPending || searchLoading || list.error) return
+    const timer = window.setTimeout(refreshSearch, searchMode === 'refreshing' ? 750 : 3000)
+    return () => window.clearTimeout(timer)
+  }, [searchPending, searchLoading, searchMode, refreshSearch, list.error])
   const emptyMessage = scope === 'mine' ? 'noMyHelp' : scope === 'starred' ? 'noStarsHelp' : scope === 'forked' ? 'noForksHelp' : 'noPublicHelp'
   const ListHeading = id ? 'h2' : 'h1'
   const listQuery = new URLSearchParams(search)
@@ -69,6 +95,8 @@ export function Library({ session }: { session: Session | undefined }) {
   listQuery.delete('tab')
   listQuery.delete('revision')
   listQuery.delete('view')
+  listQuery.delete('file')
+  listQuery.delete('line')
   const gotoList = `/library/${scope}${listQuery.size ? `?${listQuery}` : ''}`
   const detailQuery = new URLSearchParams(listQuery)
   detailQuery.set('scope', scope)
@@ -91,7 +119,8 @@ export function Library({ session }: { session: Session | undefined }) {
       <div className="list-filters">
         <label className="filter-select">
           <span className="sr-only">{t('sort')}</span>
-          <select value={order} onChange={event => setFilter('sort', event.target.value === 'recent' ? '' : event.target.value)}>
+          <select value={order} onChange={event => setFilter('sort', event.target.value === (query ? 'relevance' : 'recent') ? '' : event.target.value)}>
+            {query && <option value="relevance">{t('relevance')}</option>}
             <option value="recent">{t('newest')}</option><option value="oldest">{t('oldest')}</option><option value="name">{t('nameSort')}</option>
           </select>
           <ChevronDown size={14} aria-hidden="true" />
@@ -106,16 +135,24 @@ export function Library({ session }: { session: Session | undefined }) {
       </div>
       {owner && list.data && <p className="search-label">{t('ownerSnippets')} {preferredName(owner, listData[0]?.owner_display_name)}</p>}
       {query && <p className="search-label"><Search size={14} aria-hidden="true" /> {query}</p>}
+      <div role="status">
+        {searchMode && searchMode !== 'keyword' && <p className="search-label">
+          {t(searchMode === 'hybrid' ? 'hybridSearch' : searchMode === 'indexing' ? 'searchIndexing' : searchMode === 'refreshing' ? 'searchRefreshing' : 'searchUnavailable')}
+        </p>}
+      </div>
       {list.error != null && <ErrorNote error={list.error} retry={list.refresh} />}
       {list.loading && !list.data && <Loading />}
-      {list.data && !listData.length && <Empty icon={query || topic ? <Search size={23} /> : <LibraryBig size={23} />} title={t(query || topic ? 'noSearch' : 'noSnippets')}>
+      {list.data && !searchPending && !listData.length && <Empty icon={query || topic ? <Search size={23} /> : <LibraryBig size={23} />} title={t(query || topic ? 'noSearch' : 'noSnippets')}>
         <p>{t(query || topic ? 'noSearchHelp' : emptyMessage)}</p>
         {scope === 'mine' && session?.user && !query && !topic && <ButtonLink variant="primary" className="button primary" to="/new"><Plus size={16} aria-hidden="true" />{t('new')}</ButtonLink>}
       </Empty>}
       {listData.length > 0 && <ul className="snippet-list">
-        {listData.map(gist => <li key={gist.id}><SnippetRow gist={gist} href={`/gists/${encodeURIComponent(gist.id)}?${detailQuery}`} selected={id === gist.id} /></li>)}
+        {listData.map(gist => <li key={gist.id}>
+          <SnippetRow gist={gist} href={`/gists/${encodeURIComponent(gist.id)}?${detailQuery}`} selected={id === gist.id} />
+          {gist.matches && gist.matches.length > 0 && <SearchMatches gist={gist} matches={gist.matches} detailQuery={detailQuery} selected={id === gist.id} />}
+        </li>)}
       </ul>}
-      {list.data && (page > 1 || list.data.total > defaultCount) && <nav className="pagination" aria-label={t('library')}>
+      {list.data && searchMode !== 'refreshing' && (page > 1 || list.data.total > defaultCount) && <nav className="pagination" aria-label={t('library')}>
         <Button variant="ghost" shape="square" className="icon-button" title={t('previous')} aria-label={t('previous')} onClick={() => setFilter('page', String(page - 1))} disabled={page <= 1}><ChevronLeft size={18} aria-hidden="true" /></Button>
         <span>{page}</span>
         <Button variant="ghost" shape="square" className="icon-button" title={t('next')} aria-label={t('next')} onClick={() => setFilter('page', String(page + 1))} disabled={list.data.total <= page * defaultCount}><ChevronRight size={18} aria-hidden="true" /></Button>
@@ -135,6 +172,8 @@ function tabName(value: string | null): DetailTab {
 
 function detailSearch(search: URLSearchParams, tab: DetailTab, revision?: string) {
   const next = new URLSearchParams(search)
+  next.delete('file')
+  next.delete('line')
   if (tab === 'files') next.delete('tab')
   else next.set('tab', tab)
   if (revision) next.set('revision', revision)
@@ -147,6 +186,7 @@ function detailSearch(search: URLSearchParams, tab: DetailTab, revision?: string
 function SnippetDetail({ id, session, back, reloadList }: { id: string; session: Session | undefined; back: string; reloadList: () => void }) {
   const { t, time } = usePreferences()
   const [search, setSearch] = useSearchParams()
+  const { key: locationKey } = useLocation()
   const navigate = useNavigate()
   const [notice, setNotice] = useState<Message>()
   const [error, setError] = useState<unknown>()
@@ -164,6 +204,9 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
   const tab = requestedTab === 'discussion' && session?.comments_enabled === false ? 'files' : requestedTab
   const requestedRevision = search.get('revision') || undefined
   const revision = requestedTab === 'files' ? requestedRevision : undefined
+  const targetFile = tab === 'files' ? search.get('file') : null
+  const line = Number(search.get('line'))
+  const targetLine = Number.isSafeInteger(line) && line > 0 ? line : null
   const diffRevision = tab === 'history' && search.get('view') === 'diff' ? requestedRevision : undefined
   const previousDiff = useRef(diffRevision)
   const path = gistApi(id)
@@ -283,7 +326,7 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
     <ButtonLink variant="ghost" className="button subtle mobile-return" to={back}><ArrowLeft size={17} aria-hidden="true" />{t('back')}</ButtonLink>
     <header className="detail-head">
       <div className="detail-main">
-        <div className="detail-owner"><Avatar name={ownerName} small /> {gist.owner_profile_visible === false ? <span>{ownerName}</span> : <Link to={userPath(gist.owner)}>{ownerName}</Link>}</div>
+        <div className="detail-owner"><Avatar username={gist.owner} small /> {gist.owner_profile_visible === false ? <span>{ownerName}</span> : <Link to={userPath(gist.owner)}>{ownerName}</Link>}</div>
         <h1>{gist.title}</h1>
         {gist.description && <p className="detail-description">{gist.description}</p>}
       </div>
@@ -355,12 +398,13 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
             {revision && <Notice>{t('viewedRevision')} <code>{revision.slice(0, 12)}</code> <button className="text-button" type="button" onClick={() => openTab('files')}>{t('currentRevision')}</button></Notice>}
             {view.error != null && <ErrorNote error={view.error} retry={view.refresh} />}
             {view.loading && !object && <Loading />}
-            {object && Object.entries(object.files).map(([filename, content]) => <FilePanel key={`${revision || 'latest'}:${filename}`}
+            {object && Object.entries(object.files).map(([filename, content]) => <FilePanel key={`${revision || 'latest'}:${filename}:${targetFile === filename ? locationKey : ''}`}
               id={id} filename={filename} revision={revision}
+              target={targetFile === filename ? targetLine : undefined}
               content={!revision && taskEdit?.filename === filename ? taskEdit.content : content}
               tasks={canEditTasks && filePreviewKind(filename) === 'markdown'
                 ? { pending: saving, change: change => saveTask(filename, content, change) } : undefined} />)}
-            {object?.binary_files?.map(filename => <BinaryPanel key={`${revision || 'latest'}:${filename}`} id={id} filename={filename} revision={revision} />)}
+            {object?.binary_files?.map(filename => <BinaryPanel key={`${revision || 'latest'}:${filename}:${targetFile === filename ? locationKey : ''}`} id={id} filename={filename} revision={revision} targeted={targetFile === filename} />)}
           </>}
     </div>
     <ConfirmDialog confirm={confirm} dismiss={() => setConfirm(null)} restoreFocus={() => more.current?.focus()} />
@@ -476,7 +520,7 @@ function Discussion({ id, session, archived }: { id: string; session: Session | 
     {error != null && <ErrorNote error={error} />}
     {entries.data?.map(comment => <article className="comment" key={comment.id} id={`comment-${comment.id}`} tabIndex={-1} data-linked={comment.id === linkedComment?.id || undefined}>
       <div className="comment-header">
-        <Avatar name={preferredName(comment.author, comment.author_display_name)} small /><strong>{preferredName(comment.author, comment.author_display_name)}</strong>
+        <Avatar username={comment.author} small /><strong>{preferredName(comment.author, comment.author_display_name)}</strong>
         <Link className="comment-link" to={{ search: location.search, hash: `#comment-${encodeURIComponent(comment.id)}` }}
           aria-current={comment.id === linkedComment?.id ? 'location' : undefined}>
           <span className="sr-only">{t('commentLink')} · {preferredName(comment.author, comment.author_display_name)} · </span>

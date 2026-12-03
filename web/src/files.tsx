@@ -1,5 +1,5 @@
 import { Button, LinkButton } from '@cloudflare/kumo/components/button'
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { BookOpen, Braces, Copy, Download, File, FileCode2, FileText, Table2, Workflow } from 'lucide-react'
 import { rawUrl } from './api'
 import { CodeBlock } from './code-block'
@@ -87,14 +87,21 @@ function parseRows(source: string, separator: string) {
   return rows
 }
 
-function FileCode({ content, filename }: { content: string; filename: string }) {
+function FileCode({ content, filename, targetLine }: { content: string; filename: string; targetLine?: number }) {
   const { prefs, t } = usePreferences()
+  const scroll = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!targetLine || !scroll.current) return
+    const line = scroll.current.querySelector('.search-target-line') ?? scroll.current
+    line.scrollIntoView({ block: 'center', inline: 'nearest' })
+    scroll.current.focus({ preventScroll: true })
+  }, [targetLine])
   if (!content) return <p className="file-empty">{t('emptyFile')}</p>
   const syntax = filenameLanguage(filename)?.syntax
   const lines = (content.endsWith('\n') ? content.slice(0, -1) : content).split('\n')
-  return <div className="code-scroll" role="group" tabIndex={0} aria-label={filename} style={{ tabSize: prefs.indent === '2' ? 2 : 4 }}>
-    {prefs.lineNumbers && <div className="line-numbers" aria-hidden="true">{lines.map((_, index) => <span key={index}>{index + 1}</span>)}</div>}
-    <CodeBlock className="code-content" code={content} language={syntax} />
+  return <div ref={scroll} className="code-scroll" role="group" tabIndex={0} aria-label={targetLine ? `${filename}:${targetLine}` : filename} style={{ tabSize: prefs.indent === '2' ? 2 : 4 }}>
+    {(prefs.lineNumbers || targetLine) && <div className="line-numbers" aria-hidden="true">{lines.map((_, index) => <span key={index} className={index + 1 === targetLine ? 'search-target-line' : undefined}>{index + 1}</span>)}</div>}
+    <CodeBlock className="code-content" code={content} language={syntax} targetLine={targetLine} />
   </div>
 }
 
@@ -116,11 +123,22 @@ export function FilePreview({ filename, content, tasks }: { filename: string; co
   </div>
 }
 
-export function FilePanel({ id, filename, content, revision, embedded, tasks }: { id: string; filename: string; content: string; revision?: string; embedded?: boolean; tasks?: MarkdownTasks }) {
+function useFileHeading(targeted: boolean) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (!targeted || !heading.current) return
+    heading.current.scrollIntoView({ block: 'center', inline: 'nearest' })
+    heading.current.focus({ preventScroll: true })
+  }, [targeted])
+  return heading
+}
+
+export function FilePanel({ id, filename, content, revision, embedded, tasks, target }: { id: string; filename: string; content: string; revision?: string; embedded?: boolean; tasks?: MarkdownTasks; target?: number | null }) {
   const { t } = usePreferences()
   const kind = filePreviewKind(filename)
   const previewByDefault = kind === 'notebook' || kind === 'mermaid'
-  const [preview, setPreview] = useState(previewByDefault)
+  const [preview, setPreview] = useState(previewByDefault && typeof target !== 'number')
+  const heading = useFileHeading(target === null)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<unknown>()
   const Icon = kind === 'csv' || kind === 'tsv' ? Table2 : kind === 'markdown' ? FileText : kind === 'notebook' ? BookOpen : kind === 'mermaid' ? Workflow : FileCode2
@@ -137,7 +155,7 @@ export function FilePanel({ id, filename, content, revision, embedded, tasks }: 
 
   return <section className={previewByDefault ? 'file-panel file-panel-preview' : 'file-panel'} aria-label={filename}>
     <div className="file-bar">
-      <h3><Icon size={17} aria-hidden="true" /><span>{filename}</span></h3>
+      <h3 ref={heading} tabIndex={target === null ? -1 : undefined}><Icon size={17} aria-hidden="true" /><span>{filename}</span></h3>
       <div className="file-actions">
         {kind && <Button variant="ghost" size="sm" className="button subtle small" type="button" aria-pressed={preview} onClick={() => setPreview(value => !value)}><Braces size={15} aria-hidden="true" />{t(preview ? 'code' : 'preview')}</Button>}
         <LinkButton size="sm" className="button small" href={rawUrl(id, filename, revision)} external>{t('raw')}</LinkButton>
@@ -150,17 +168,18 @@ export function FilePanel({ id, filename, content, revision, embedded, tasks }: 
     </div>
     {copied && <Notice close={() => setCopied(false)}>{t('copied')}</Notice>}
     {error != null && <ErrorNote error={error} />}
-    {preview ? <FilePreview filename={filename} content={content} tasks={revision || embedded ? undefined : tasks} /> : <FileCode filename={filename} content={content} />}
+    {preview ? <FilePreview filename={filename} content={content} tasks={revision || embedded ? undefined : tasks} /> : <FileCode filename={filename} content={content} targetLine={target ?? undefined} />}
   </section>
 }
 
-export function BinaryPanel({ id, filename, revision, embedded }: { id: string; filename: string; revision?: string; embedded?: boolean }) {
+export function BinaryPanel({ id, filename, revision, embedded, targeted = false }: { id: string; filename: string; revision?: string; embedded?: boolean; targeted?: boolean }) {
   const { t } = usePreferences()
+  const heading = useFileHeading(targeted)
   const [error, setError] = useState<unknown>()
   const url = rawUrl(id, filename, revision)
   return <section className="file-panel" aria-label={filename}>
     <div className="file-bar">
-      <h3><File size={17} aria-hidden="true" /><span>{filename}</span></h3>
+      <h3 ref={heading} tabIndex={targeted ? -1 : undefined}><File size={17} aria-hidden="true" /><span>{filename}</span></h3>
       {embedded
         ? <LinkButton size="sm" className="button small" href={url} external>{t('downloadFile')}</LinkButton>
         : <Button size="sm" className="button small" type="button" onClick={() => void downloadFile(url, filename.split('/').at(-1) || filename).catch(setError)}><Download size={15} aria-hidden="true" />{t('downloadFile')}</Button>}

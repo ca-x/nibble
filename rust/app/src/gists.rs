@@ -1,4 +1,7 @@
 mod discovery;
+mod search;
+
+pub(crate) use search::{EmbeddingConfig, Search};
 
 use std::collections::BTreeMap;
 
@@ -135,6 +138,8 @@ pub(crate) struct Summary {
     ssh_url: Option<String>,
     expires_at: Option<String>,
     fork_of: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    matches: Vec<search::Match>,
 }
 
 #[derive(Debug, Serialize)]
@@ -502,6 +507,7 @@ async fn summary(
         ssh_url,
         expires_at: row.expires_at,
         fork_of: row.fork_of,
+        matches: Vec::new(),
     })
 }
 
@@ -583,6 +589,7 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
     let user = discovery::viewer(app, headers).await?;
     let scope = query.scope.as_deref().unwrap_or("public");
     let topic = query.topic.map(|topic| topic.trim().to_lowercase());
+    let by_relevance = matches!(query.sort.as_deref(), None | Some("relevance"));
     let mut rows = gist::Entity::find().filter(query_visible());
     match scope {
         "public" => rows = rows.filter(public_listing()),
@@ -619,8 +626,13 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
         }
         rows = rows.filter(gist::Column::OwnerId.eq(account.id));
     }
-    let search = query.query.unwrap_or_default().to_lowercase();
-    let search_terms: Vec<_> = search.split_whitespace().collect();
+    let search_query = search::Query::new(query.query.as_deref().unwrap_or_default());
+    let access = rows.clone();
+    let search_account = if scope == "public" {
+        None
+    } else {
+        user.as_ref().map(|user| user.id.clone())
+    };
     let discovery_feed = matches!(scope, "stars" | "forks" | "profile");
     let sort = match (query.sort.as_deref(), discovery_feed, query.user.is_some()) {
         (_, true, false) | (Some("created"), _, _) | (None, true, _) => gist::Column::CreatedAt,
@@ -637,7 +649,7 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
     }
     .order_by_asc(gist::Column::Id);
     let page = query.page.unwrap_or(1).max(1).saturating_sub(1) as u64;
-    if topic.is_none() && search_terms.is_empty() {
+    if topic.is_none() && search_query.is_empty() {
         let pages = rows.paginate(&app.db, PAGE_SIZE as u64);
         let total = pages.num_items().await?;
         let mut result = Vec::new();
@@ -648,24 +660,56 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
         }
         return Ok(Json(json!({"gists": result, "total": total})));
     }
-    let results = rows.all(&app.db).await?;
-    let filtered: Vec<_> = results
-        .into_iter()
-        .filter(|row| {
-            let topic_matches = topic.as_ref().is_none_or(|topic| {
-                row.topics
-                    .as_array()
-                    .is_some_and(|values| values.iter().any(|field| field.as_str() == Some(topic)))
-            });
-            let title = row.title.to_lowercase();
-            let description = row.description.to_lowercase();
-            let search_text = row.search_text.to_lowercase();
-            topic_matches
-                && search_terms.iter().all(|term| {
-                    title.contains(term) || description.contains(term) || search_text.contains(term)
-                })
+    let topic_matches = |topics: &Value| {
+        topic.as_ref().is_none_or(|topic| {
+            topics
+                .as_array()
+                .is_some_and(|values| values.iter().any(|field| field.as_str() == Some(topic)))
         })
-        .collect();
+    };
+    let eligible = rows
+        .all(&app.db)
+        .await?
+        .into_iter()
+        .filter(|row| topic_matches(&row.topics))
+        .collect::<Vec<_>>();
+    let mut source = Vec::new();
+    let mut locations = Default::default();
+    let mut status = search::Status::Keyword;
+    let filtered = if search_query.is_empty() {
+        eligible
+    } else {
+        source = eligible.iter().map(search::Source::from).collect();
+        let (mode, mut ranks) = app
+            .search
+            .rank(app, search_account.as_deref(), &eligible, &search_query)
+            .await;
+        status = mode;
+        let index = app.search.clone();
+        let query = search_query.clone();
+        let filtered = tokio::task::spawn_blocking(move || {
+            if matches!(mode, search::Status::Hybrid) {
+                let literal = index.literal_ids(search_account.as_deref(), &eligible, &query);
+                let scores = ranks.order(literal);
+                let mut filtered = eligible
+                    .into_iter()
+                    .filter(|row| scores.contains_key(&row.id))
+                    .collect::<Vec<_>>();
+                if by_relevance {
+                    filtered.sort_by(|left, right| scores[&right.id].total_cmp(&scores[&left.id]));
+                }
+                (filtered, std::mem::take(&mut ranks.locations))
+            } else {
+                (
+                    index.filter(search_account.as_deref(), eligible, &query),
+                    Default::default(),
+                )
+            }
+        })
+        .await?;
+        locations = filtered.1;
+        filtered.0
+    };
     let total = filtered.len();
     let mut result = Vec::with_capacity(PAGE_SIZE.min(total));
     for row in filtered
@@ -673,9 +717,73 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
         .skip((page as usize).saturating_mul(PAGE_SIZE))
         .take(PAGE_SIZE)
     {
-        result.push(summary(app, headers, user.as_ref(), row).await?);
+        let ranked_locations = locations.remove(&row.id);
+        let matches = if search_query.is_empty() {
+            Vec::new()
+        } else if let Some(matches) = ranked_locations.as_ref()
+            && !search_query.matches(&row)
+        {
+            matches.clone()
+        } else {
+            let id = row.id.clone();
+            let revision = row.revision.clone().ok_or_else(Error::missing)?;
+            let query = search_query.clone();
+            let exact = git_call(app, move |git| {
+                let (files, binary) = git.view_files(&id, Some(&revision))?;
+                Ok(query.locations(&files, &binary))
+            })
+            .await;
+            match exact {
+                Ok(matches) if !matches.is_empty() => matches,
+                Ok(_) => ranked_locations.unwrap_or_default(),
+                // Concurrent removal or reconciliation is checked against the same authority below.
+                Err(error) => {
+                    tracing::debug!(?error, "search match locations unavailable");
+                    Vec::new()
+                }
+            }
+        };
+        let mut item = summary(app, headers, user.as_ref(), row).await?;
+        item.matches = matches;
+        result.push(item);
     }
-    Ok(Json(json!({"gists": result, "total": total})))
+    if !search_query.is_empty() {
+        let current_viewer = discovery::viewer(app, headers).await?;
+        if current_viewer.as_ref().map(|viewer| &viewer.id)
+            != user.as_ref().map(|viewer| &viewer.id)
+        {
+            return Err(Error::unauthenticated());
+        }
+        let mut current = access
+            .filter(query_visible())
+            .select_only()
+            .columns([
+                gist::Column::Id,
+                gist::Column::OwnerId,
+                gist::Column::UpdatedAt,
+                gist::Column::Revision,
+                gist::Column::Visibility,
+                gist::Column::Archived,
+                gist::Column::ExpiresAt,
+                gist::Column::Topics,
+            ])
+            .into_model::<search::Source>()
+            .all(&app.db)
+            .await?
+            .into_iter()
+            .filter(|row| topic_matches(&row.topics))
+            .collect::<Vec<_>>();
+        source.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        current.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        if current != source {
+            return Ok(Json(
+                json!({"gists": [], "total": 0, "search_mode": search::Status::Refreshing}),
+            ));
+        }
+    }
+    Ok(Json(
+        json!({"gists": result, "total": total, "search_mode": status}),
+    ))
 }
 
 async fn get_gist(

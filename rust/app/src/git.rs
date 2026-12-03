@@ -181,12 +181,46 @@ impl GitStore {
         id: &str,
         revision: Option<&str>,
     ) -> Result<(BTreeMap<String, String>, Vec<String>)> {
+        self.view_tree(id, revision, None)
+    }
+
+    /// Reads complete text blobs within the search projection's per-file and tree byte budgets.
+    pub(crate) fn search_files(
+        &self,
+        id: &str,
+        revision: &str,
+        max_file: usize,
+        max_tree: usize,
+    ) -> Result<BTreeMap<String, String>> {
+        Ok(self
+            .view_tree(id, Some(revision), Some((max_file, max_tree)))?
+            .0)
+    }
+
+    fn view_tree(
+        &self,
+        id: &str,
+        revision: Option<&str>,
+        budget: Option<(usize, usize)>,
+    ) -> Result<(BTreeMap<String, String>, Vec<String>)> {
         let _lock = self.lock_repo(id, RepoAccess::Read)?;
         let repository = self.repository(id)?;
         let Some(oid) = revision_oid(&repository, revision)? else {
             return Ok((BTreeMap::new(), Vec::new()));
         };
-        let entries = tree_entries(&repository, &oid)?;
+        let mut entries = tree_entries(&repository, &oid, budget.is_some())?;
+        if let Some((max_file, mut remaining)) = budget {
+            entries.retain(|entry| {
+                let Some(size) = entry
+                    .size
+                    .filter(|&size| size <= max_file && size <= remaining)
+                else {
+                    return false;
+                };
+                remaining -= size;
+                true
+            });
+        }
         if entries.is_empty() {
             return Ok((BTreeMap::new(), Vec::new()));
         }
@@ -346,7 +380,7 @@ impl GitStore {
         let (author_name, author_email) = identity(author)?;
         ensure!(!message.contains('\0'), "commit message contains NUL");
         let entries = match parent {
-            Some(parent) => tree_entries(repository, parent)?,
+            Some(parent) => tree_entries(repository, parent, false)?,
             None => Vec::new(),
         };
         let modes: BTreeMap<_, _> = entries
@@ -605,11 +639,13 @@ struct TreeEntry {
     mode: String,
     oid: String,
     path: String,
+    size: Option<usize>,
 }
 
-fn tree_entries(repository: &Path, revision: &str) -> Result<Vec<TreeEntry>> {
+fn tree_entries(repository: &Path, revision: &str, sizes: bool) -> Result<Vec<TreeEntry>> {
+    let options = if sizes { "-rlz" } else { "-rz" };
     let output = run_git(
-        repository_command(repository, &["ls-tree", "-rz", "--full-tree", revision]),
+        repository_command(repository, &["ls-tree", options, "--full-tree", revision]),
         &[],
     )?;
     let mut entries = Vec::new();
@@ -622,19 +658,21 @@ fn tree_entries(repository: &Path, revision: &str) -> Result<Vec<TreeEntry>> {
             .position(|&byte| byte == b'\t')
             .context("invalid Git tree entry")?;
         let header = std::str::from_utf8(&line[..tab])?;
-        let mut fields = header.split(' ');
+        let mut fields = header.split_ascii_whitespace();
         let mode = fields.next().context("missing Git tree mode")?;
         let kind = fields.next().context("missing Git object type")?;
         if kind != "blob" {
             continue;
         }
         let oid = fields.next().context("missing Git blob ID")?;
+        let size = fields.next().map(str::parse).transpose()?;
         let path =
             std::str::from_utf8(&line[tab + 1..]).context("Git tree has a non-UTF-8 path")?;
         entries.push(TreeEntry {
             mode: mode.to_owned(),
             oid: oid.to_owned(),
             path: path.to_owned(),
+            size,
         });
     }
     Ok(entries)

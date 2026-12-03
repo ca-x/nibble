@@ -62,7 +62,7 @@ export function Settings({ session, onUser, refresh }: { session: Session | unde
       <aside className="settings-nav">
         <ButtonLink variant="ghost" className="button subtle settings-back" to="/"><ArrowLeft size={17} aria-hidden="true" />{t('back')}</ButtonLink>
         <h1 id="settings-title">{t('settings')}</h1>
-        {user && <div className="account-preview"><Avatar name={preferredName(user.username, user.display_name)} /><span><strong>{preferredName(user.username, user.display_name)}</strong><small>{t(user.admin ? 'admin' : 'currentUser')}</small></span></div>}
+        {user && <div className="account-preview"><Avatar username={user.username} /><span><strong>{preferredName(user.username, user.display_name)}</strong><small>{t(user.admin ? 'admin' : 'currentUser')}</small></span></div>}
         <nav aria-label={t('settings')} className="settings-links">
           {accessible.map(({ href, name, icon: Icon }) => <NavLink key={href} to={`/settings/${href}`}><Icon size={17} aria-hidden="true" /><span>{t(name)}</span><ChevronRight size={16} aria-hidden="true" /></NavLink>)}
         </nav>

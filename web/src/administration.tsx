@@ -74,7 +74,7 @@ export function Administration({ session, refresh }: { session: Session | undefi
       {users.loading && <Loading />}
       {users.data?.length === 0 && <p className="quiet"><UsersRound size={16} aria-hidden="true" /> {t('noUsers')}</p>}
       {!!users.data?.length && <ul className="setting-group setting-list" aria-label={t('users')}>
-        {users.data.map(user => <li key={user.id}><Avatar name={preferredName(user.username, user.display_name)} small /><div><Link to={`/library/public?owner=${encodeURIComponent(user.username)}`}>{preferredName(user.username, user.display_name)}</Link><small>@{user.username}{user.email && ` · ${user.email}`}</small></div>{user.admin && <span className="visibility">{t('admin')}</span>}</li>)}
+        {users.data.map(user => <li key={user.id}><Avatar username={user.username} small /><div><Link to={`/library/public?owner=${encodeURIComponent(user.username)}`}>{preferredName(user.username, user.display_name)}</Link><small>@{user.username}{user.email && ` · ${user.email}`}</small></div>{user.admin && <span className="visibility">{t('admin')}</span>}</li>)}
       </ul>}
     </>}
     {screen === 'snippets' && <>
@@ -82,7 +82,7 @@ export function Administration({ session, refresh }: { session: Session | undefi
       {gists.loading && <Loading />}
       {gists.data?.length === 0 && <p className="quiet">{t('noSnippets')}</p>}
       {!!gists.data?.length && <ul className="setting-group setting-list" aria-label={t('snippets')}>
-        {gists.data.map(gist => <li key={gist.id}><Avatar name={preferredName(gist.owner, gist.owner_display_name)} small /><div><Link to={`/gists/${encodeURIComponent(gist.id)}`}>{gist.title}</Link><small>{preferredName(gist.owner, gist.owner_display_name)}</small><div className="cluster"><VisibilityLabel visibility={gist.visibility} archived={gist.archived} /></div></div><Button variant="secondary-destructive" className="button danger-text" type="button" onClick={() => setConfirm({ title: t('deleteQuestion'), body: t('deleteHelp'), label: t('delete'), destroy: true, action: async () => {
+        {gists.data.map(gist => <li key={gist.id}><Avatar username={gist.owner} small /><div><Link to={`/gists/${encodeURIComponent(gist.id)}`}>{gist.title}</Link><small>{preferredName(gist.owner, gist.owner_display_name)}</small><div className="cluster"><VisibilityLabel visibility={gist.visibility} archived={gist.archived} /></div></div><Button variant="secondary-destructive" className="button danger-text" type="button" onClick={() => setConfirm({ title: t('deleteQuestion'), body: t('deleteHelp'), label: t('delete'), destroy: true, action: async () => {
           await api(gistApi(gist.id), { method: 'DELETE' })
           gists.refresh()
         } })}><Trash2 size={16} aria-hidden="true" />{t('delete')}</Button></li>)}

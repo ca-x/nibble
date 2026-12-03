@@ -6,7 +6,7 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM rust:1.89-bookworm AS build
+FROM rust:1.97.1-bookworm AS build
 ARG TARGETARCH
 WORKDIR /source
 COPY Cargo.toml Cargo.lock ./

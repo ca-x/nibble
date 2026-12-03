@@ -84,7 +84,7 @@ function Header({ user, onLogout, scope, searchValue, name, logo }: { user: User
         <ThemeButton />
         <ButtonLink variant="primary" className="button new-snippet" to={user ? '/new' : '/signin?next=%2Fnew'} aria-label={t('new')} title={t('new')}><Plus size={19} aria-hidden="true" /><span className="new-snippet-label">{t('new')}</span></ButtonLink>
         {user ? <DropdownMenu>
-          <DropdownMenu.Trigger render={<Button variant="ghost" className="account-button" aria-label={t('account')} />}><Avatar name={nickname} /><ChevronDown size={14} aria-hidden="true" /></DropdownMenu.Trigger>
+          <DropdownMenu.Trigger render={<Button variant="ghost" className="account-button" aria-label={t('account')} />}><Avatar username={user.username} /><ChevronDown size={14} aria-hidden="true" /></DropdownMenu.Trigger>
           <DropdownMenu.Content align="end" className="nibble-dropdown">
             <div className="menu-account"><small>{t('currentUser')}</small><strong>{nickname}</strong>{nickname !== user.username && <small>@{user.username}</small>}</div>
             <DropdownMenu.LinkItem render={<Link to="/settings/profile" />} icon={<Settings2 size={16} aria-hidden="true" />}>{t('settings')}</DropdownMenu.LinkItem>
