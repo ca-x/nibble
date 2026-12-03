@@ -2,13 +2,14 @@
 //!
 //! This module mirrors routes and wire shapes from OpenGist's
 //! `internal/web/handlers/api/v1` package at commit 272e300. OpenGist mounted
-//! those handlers at `/api`; Nibble keeps its existing `/api` handlers and
-//! serves this adapter under `/api/v1` so current clients are unaffected.
+//! those handlers at `/api`. Nibble provides the full adapter at `/api/v1`
+//! and uses the original routes where they don't overlap its native API.
 //!
 //! Authorization, visibility and content all come from Nibble's effective
 //! permissions and Git storage. Differences Nibble's data model cannot express
 //! yet are called out inline and tracked in `docs/opengist-parity.md`.
 
+mod accounts;
 mod cli;
 mod comments;
 mod gist_writes;
@@ -29,7 +30,9 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
-use sea_orm::{ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter};
+use sea_orm::{
+    ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Select,
+};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -93,13 +96,9 @@ pub(crate) fn routes() -> Router<App> {
             get(raw_file),
         )
         .route("/api/v1/gists/{uuid}/{sha}", get(get_revision))
-        .route("/api/v1/user", get(get_user))
-        .route("/api/v1/user/{id}", get(get_user_by_id))
-        .route("/api/v1/users/{username}", get(get_user_by_username))
-        .route("/api/v1/users/{username}/gists", get(list_user_gists))
-        .route("/api/v1/users/{username}/liked", get(list_user_liked))
-        .route("/api/v1/users/{username}/starred", get(list_user_liked))
-        .route("/api/v1/users/{username}/forked", get(list_user_forked))
+        .route("/api/gists/{uuid}/{sha}", get(get_revision))
+        .nest("/api/v1", accounts::routes())
+        .nest("/api", accounts::routes())
         .layer(DefaultBodyLimit::max(gists::MAX_TEXT_BYTES + 64 * 1024))
 }
 
@@ -369,6 +368,12 @@ fn visible() -> Condition {
         )
 }
 
+fn public_or_owned(viewer: Option<&str>) -> Condition {
+    Condition::any()
+        .add(gist::Column::Visibility.eq("public"))
+        .add_option(viewer.map(|id| gist::Column::OwnerId.eq(id)))
+}
+
 fn query_pairs(uri: &Uri) -> Vec<(String, String)> {
     uri.query()
         .map(|query| {
@@ -540,9 +545,7 @@ async fn load_visible(app: &App, user: Option<&User>, uuid: &str) -> Result<gist
 }
 
 async fn load_user(app: &App, username: &str) -> Result<account::Model, Api> {
-    account::Entity::find()
-        .filter(account::Column::Username.eq(username))
-        .one(&app.db)
+    auth::names::resolve(&app.db, username)
         .await
         .map_err(internal)?
         .ok_or_else(|| Api::new(StatusCode::NOT_FOUND, "User not found"))
@@ -831,39 +834,41 @@ async fn list_response(
     app: &App,
     headers: &HeaderMap,
     uri: &Uri,
-    mut rows: Vec<gist::Model>,
+    mut query: Select<gist::Entity>,
 ) -> Result<Response, Api> {
     if let Some(since) = parse_since(uri)? {
-        rows.retain(|row| {
-            DateTime::parse_from_rfc3339(&row.updated_at)
-                .map(|time| time.with_timezone(&Utc) > since)
-                .unwrap_or(false)
-        });
+        // OpenGist compares inclusive Unix seconds. Nibble writes UTC timestamps with milliseconds.
+        let boundary = since.format("%Y-%m-%dT%H:%M:%S.000Z").to_string();
+        query = query.filter(gist::Column::UpdatedAt.gte(boundary));
     }
-    gist_page(app, headers, uri, rows).await
+    gist_page(app, headers, uri, query).await
 }
 
 async fn gist_page(
     app: &App,
     headers: &HeaderMap,
     uri: &Uri,
-    mut rows: Vec<gist::Model>,
+    query: Select<gist::Entity>,
 ) -> Result<Response, Api> {
     let page = parse_page(uri);
     let per_page = parse_per_page(uri);
-    rows.sort_by(|left, right| {
-        right
-            .updated_at
-            .cmp(&left.updated_at)
-            .then(left.id.cmp(&right.id))
-    });
-    let total = rows.len();
-    let offset = (page - 1).saturating_mul(per_page);
-    let has_more = total > offset.saturating_add(per_page);
+    let pages = query
+        .order_by_desc(gist::Column::UpdatedAt)
+        .order_by_asc(gist::Column::Id)
+        .paginate(&app.db, per_page as u64);
+    let total = usize::try_from(pages.num_items().await.map_err(internal)?).map_err(internal)?;
+    let last_page = total.div_ceil(per_page);
+    let has_more = page < last_page;
     let base = base_url(app, headers);
     let mut out = Vec::with_capacity(per_page.min(total));
-    for row in rows.iter().skip(offset).take(per_page) {
-        out.push(simple(app, &base, row).await?);
+    if page <= last_page {
+        for row in pages
+            .fetch_page((page - 1) as u64)
+            .await
+            .map_err(internal)?
+        {
+            out.push(simple(app, &base, &row).await?);
+        }
     }
     let mut response = Json(out).into_response();
     let pagination = pagination_headers(&base, uri, page, per_page, has_more, Some(total))?;
@@ -886,8 +891,7 @@ async fn list_gists(
         // Anonymous callers get every public gist, like `/gists/public`.
         None => query = query.filter(gist::Column::Visibility.eq("public")),
     }
-    let rows = query.all(&app.db).await.map_err(internal)?;
-    list_response(&app, &headers, &uri, rows).await
+    list_response(&app, &headers, &uri, query).await
 }
 
 async fn list_public(
@@ -897,13 +901,10 @@ async fn list_public(
 ) -> Result<Response, Api> {
     let user = current(&app, &headers).await?;
     require_login(&app, &user).await?;
-    let rows = gist::Entity::find()
+    let query = gist::Entity::find()
         .filter(visible())
-        .filter(gist::Column::Visibility.eq("public"))
-        .all(&app.db)
-        .await
-        .map_err(internal)?;
-    list_response(&app, &headers, &uri, rows).await
+        .filter(gist::Column::Visibility.eq("public"));
+    list_response(&app, &headers, &uri, query).await
 }
 
 async fn get_gist(
@@ -1035,123 +1036,9 @@ fn raw_response(bytes: Vec<u8>, filename: &str) -> Response {
     response
 }
 
-async fn get_user(State(app): State<App>, headers: HeaderMap) -> Result<Response, Api> {
-    let user = current(&app, &headers)
-        .await?
-        .ok_or_else(Api::unauthenticated)?;
-    let item = account::Entity::find_by_id(&user.id)
-        .one(&app.db)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| Api::new(StatusCode::NOT_FOUND, "User not found"))?;
-    Ok(Json(private_user(&item)).into_response())
-}
-
-async fn get_user_by_id(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<Response, Api> {
-    require_login(&app, &current(&app, &headers).await?).await?;
-    let item = account::Entity::find_by_id(&id)
-        .one(&app.db)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| Api::new(StatusCode::NOT_FOUND, "User not found"))?;
-    Ok(Json(simple_user(&item)).into_response())
-}
-
-async fn get_user_by_username(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Path(username): Path<String>,
-) -> Result<Response, Api> {
-    require_login(&app, &current(&app, &headers).await?).await?;
-    Ok(Json(simple_user(&load_user(&app, &username).await?)).into_response())
-}
-
-/// Only the named user themselves see past public visibility, matching
-/// OpenGist's `userVisibleAs` soft-scope rule.
-fn visibility_scope(viewer: &Option<User>, target: &account::Model) -> Condition {
-    if viewer.as_ref().is_some_and(|user| user.id == target.id) {
-        Condition::all()
-    } else {
-        Condition::all().add(gist::Column::Visibility.eq("public"))
-    }
-}
-
-async fn list_user_gists(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Path(username): Path<String>,
-    OriginalUri(uri): OriginalUri,
-) -> Result<Response, Api> {
-    let viewer = current(&app, &headers).await?;
-    require_login(&app, &viewer).await?;
-    let target = load_user(&app, &username).await?;
-    let rows = gist::Entity::find()
-        .filter(visible())
-        .filter(gist::Column::OwnerId.eq(&target.id))
-        .filter(visibility_scope(&viewer, &target))
-        .all(&app.db)
-        .await
-        .map_err(internal)?;
-    list_response(&app, &headers, &uri, rows).await
-}
-
-async fn list_user_liked(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Path(username): Path<String>,
-    OriginalUri(uri): OriginalUri,
-) -> Result<Response, Api> {
-    let viewer = current(&app, &headers).await?;
-    require_login(&app, &viewer).await?;
-    let target = load_user(&app, &username).await?;
-    let ids: Vec<String> = star::Entity::find()
-        .filter(star::Column::AccountId.eq(&target.id))
-        .all(&app.db)
-        .await
-        .map_err(internal)?
-        .into_iter()
-        .map(|item| item.gist_id)
-        .collect();
-    let rows = if ids.is_empty() {
-        Vec::new()
-    } else {
-        gist::Entity::find()
-            .filter(visible())
-            .filter(gist::Column::Id.is_in(ids))
-            .filter(visibility_scope(&viewer, &target))
-            .all(&app.db)
-            .await
-            .map_err(internal)?
-    };
-    list_response(&app, &headers, &uri, rows).await
-}
-
-async fn list_user_forked(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Path(username): Path<String>,
-    OriginalUri(uri): OriginalUri,
-) -> Result<Response, Api> {
-    let viewer = current(&app, &headers).await?;
-    require_login(&app, &viewer).await?;
-    let target = load_user(&app, &username).await?;
-    let rows = gist::Entity::find()
-        .filter(visible())
-        .filter(gist::Column::OwnerId.eq(&target.id))
-        .filter(gist::Column::ForkOf.is_not_null())
-        .filter(visibility_scope(&viewer, &target))
-        .all(&app.db)
-        .await
-        .map_err(internal)?;
-    list_response(&app, &headers, &uri, rows).await
-}
-
 #[cfg(test)]
 mod tests {
+    mod accounts;
     mod cli;
     mod contract;
     mod writes;

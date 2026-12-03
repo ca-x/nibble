@@ -311,9 +311,7 @@ pub(crate) async fn named_http(
     }
     let (parts, _) = request.into_parts();
     let redirect = async {
-        let owner = account::Entity::find()
-            .filter(account::Column::Username.eq(owner))
-            .one(&app.db)
+        let owner = auth::names::resolve(&app.db, &owner)
             .await?
             .ok_or_else(Error::missing)?;
         let row = crate::transport::resolve_repository(&app, &owner.id, &repo)
@@ -567,9 +565,7 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
         _ => return Err(Error::bad("Unknown library filter")),
     }
     if let Some(owner) = query.owner {
-        let account = account::Entity::find()
-            .filter(account::Column::Username.eq(owner))
-            .one(&app.db)
+        let account = auth::names::resolve(&app.db, &owner)
             .await?
             .ok_or_else(Error::missing)?;
         rows = rows.filter(gist::Column::OwnerId.eq(account.id));

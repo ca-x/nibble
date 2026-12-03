@@ -33,6 +33,7 @@ const SESSION: &str = "nibble_session";
 const SESSION_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub(crate) mod ldap;
+pub(crate) mod names;
 pub(crate) mod passkey;
 
 #[derive(Debug, Clone, Serialize)]
@@ -210,20 +211,15 @@ async fn create_account(app: &App, username: &str, secret: String, admin: bool) 
 }
 
 async fn insert_account(
-    db: &impl ConnectionTrait,
+    db: &sea_orm::DatabaseConnection,
     username: &str,
     hash: String,
     admin: bool,
 ) -> Result<User> {
-    NewAccount {
-        username,
-        display_name: username.trim(),
-        email: "",
-        credential_hash: hash,
-        admin,
-    }
-    .insert(db)
-    .await
+    let tx = db.begin().await?;
+    let user = NewAccount::local(username, hash, admin).insert(&tx).await?;
+    tx.commit().await?;
+    Ok(user)
 }
 
 /// Initial account data shared by local and provider registration.
@@ -235,18 +231,34 @@ pub(crate) struct NewAccount<'a> {
     pub(crate) admin: bool,
 }
 
-impl NewAccount<'_> {
-    pub(crate) async fn insert(self, db: &impl ConnectionTrait) -> Result<User> {
+impl<'a> NewAccount<'a> {
+    fn local(username: &'a str, hash: String, admin: bool) -> Self {
+        Self {
+            username,
+            display_name: username.trim(),
+            email: "",
+            credential_hash: hash,
+            admin,
+        }
+    }
+
+    pub(crate) async fn insert(self, tx: &DatabaseTransaction) -> Result<User> {
+        self.insert_with_id(tx, Uuid::new_v4().to_string()).await
+    }
+
+    async fn insert_with_id(self, tx: &DatabaseTransaction, id: String) -> Result<User> {
+        let username = normalize_username(self.username)?;
+        names::claim(tx, &username, &id).await?;
         let model = account::ActiveModel {
-            id: Set(Uuid::new_v4().to_string()),
-            username: Set(normalize_username(self.username)?),
+            id: Set(id),
+            username: Set(username),
             display_name: Set(self.display_name.into()),
             email: Set(self.email.into()),
             password_hash: Set(self.credential_hash),
             admin: Set(self.admin),
             created_at: Set(db::now()),
         };
-        match model.insert(db).await {
+        match model.insert(tx).await {
             Ok(item) => Ok(item.into()),
             Err(err) if matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
                 Err(Error::conflict("This username is already in use"))
@@ -293,7 +305,9 @@ async fn register(State(app): State<App>, Json(input): Json<Registration>) -> Re
     if input.invite.is_none() && !initial && !registration_open_on(&app, &tx).await? {
         return Err(Error::forbidden());
     }
-    let user = insert_account(&tx, &input.credentials.username, hash, initial).await?;
+    let user = NewAccount::local(&input.credentials.username, hash, initial)
+        .insert(&tx)
+        .await?;
     let cookie = new_session_on(&app, &user, &tx).await?;
     tx.commit().await?;
     Ok(([(header::SET_COOKIE, cookie)], Json(user)).into_response())
@@ -490,18 +504,18 @@ async fn lazycat_user(app: &App, headers: &HeaderMap) -> Result<Option<User>> {
         return Ok(Some(user));
     }
     let admin = account::Entity::find().count(&app.db).await? == 0;
-    let row = account::ActiveModel {
-        id: Set(id),
-        username: Set(format!("lzc-{}", &identity[..20])),
-        display_name: Set("LazyCat".into()),
-        email: Set(String::new()),
-        password_hash: Set(String::new()),
-        admin: Set(admin),
-        created_at: Set(db::now()),
+    let tx = app.db.begin().await?;
+    let user = NewAccount {
+        username: &format!("lzc-{}", &identity[..20]),
+        display_name: "LazyCat",
+        email: "",
+        credential_hash: String::new(),
+        admin,
     }
-    .insert(&app.db)
+    .insert_with_id(&tx, id)
     .await?;
-    Ok(Some(row.into()))
+    tx.commit().await?;
+    Ok(Some(user))
 }
 
 pub(crate) async fn require(app: &App, headers: &HeaderMap) -> Result<User> {
@@ -531,10 +545,16 @@ pub(crate) async fn git_user(app: &App, headers: &HeaderMap) -> Result<Option<Us
         let Some((login, secret)) = text.split_once(':') else {
             return Ok(None);
         };
-        let user = by_token(app, secret).await?;
-        return Ok(
-            user.filter(|u| u.username.eq_ignore_ascii_case(login) || login == "x-access-token")
-        );
+        let Some(user) = by_token(app, secret).await? else {
+            return Ok(None);
+        };
+        if user.username.eq_ignore_ascii_case(login) || login == "x-access-token" {
+            return Ok(Some(user));
+        }
+        return Ok(names::resolve(&app.db, login)
+            .await?
+            .is_some_and(|account| account.id == user.id)
+            .then_some(user));
     }
     current(app, headers).await
 }
@@ -716,6 +736,7 @@ async fn erase_account(app: &App, id: &str) -> Result<()> {
         .await?;
     crate::totp::remove_for_account(&tx, id).await?;
     passkey::remove_for_account(&tx, id).await?;
+    names::remove_for_account(&tx, id).await?;
     account::Entity::delete_by_id(id).exec(&tx).await?;
     tx.commit().await?;
     for id in repositories {

@@ -24,7 +24,7 @@ use serde_json::json;
 use crate::{
     App,
     auth::{self, User},
-    db::{self, account, gist, ssh_key},
+    db::{self, gist, ssh_key},
     error::{Error, Result},
     gist_id, gists,
     git::{
@@ -350,9 +350,7 @@ pub(crate) async fn access(
     if !gist_id(repo) && git_name(repo).is_none() {
         return Err(Error::missing());
     }
-    let owner_row = account::Entity::find()
-        .filter(account::Column::Username.eq(owner))
-        .one(&app.db)
+    let owner_row = auth::names::resolve(&app.db, owner)
         .await?
         .ok_or_else(Error::missing)?;
     let write = service == GitService::ReceivePack;

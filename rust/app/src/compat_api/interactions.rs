@@ -16,7 +16,8 @@ use crate::{
 
 use super::{
     Api, authenticated, base_url, check_write_scope, current, gist_location, gist_page, internal,
-    list_response, load_visible, require_login, simple, visible, with_location, write_error,
+    list_response, load_visible, public_or_owned, require_login, simple, visible, with_location,
+    write_error,
 };
 
 pub(super) async fn check_like(
@@ -76,14 +77,11 @@ pub(super) async fn list_liked(
         .column(star::Column::GistId)
         .filter(star::Column::AccountId.eq(&user.id))
         .into_query();
-    let rows = gist::Entity::find()
+    let query = gist::Entity::find()
         .filter(visible())
-        .filter(public_or_owned(Some(&user)))
-        .filter(gist::Column::Id.in_subquery(liked))
-        .all(&app.db)
-        .await
-        .map_err(internal)?;
-    list_response(&app, &headers, &uri, rows).await
+        .filter(public_or_owned(Some(&user.id)))
+        .filter(gist::Column::Id.in_subquery(liked));
+    list_response(&app, &headers, &uri, query).await
 }
 
 pub(super) async fn list_forked(
@@ -92,14 +90,11 @@ pub(super) async fn list_forked(
     OriginalUri(uri): OriginalUri,
 ) -> Result<Response, Api> {
     let user = authenticated(&app, &headers).await?;
-    let rows = gist::Entity::find()
+    let query = gist::Entity::find()
         .filter(visible())
         .filter(gist::Column::OwnerId.eq(&user.id))
-        .filter(gist::Column::ForkOf.is_not_null())
-        .all(&app.db)
-        .await
-        .map_err(internal)?;
-    list_response(&app, &headers, &uri, rows).await
+        .filter(gist::Column::ForkOf.is_not_null());
+    list_response(&app, &headers, &uri, query).await
 }
 
 pub(super) async fn list_forks(
@@ -111,20 +106,13 @@ pub(super) async fn list_forks(
     let viewer = current(&app, &headers).await?;
     require_login(&app, &viewer).await?;
     load_visible(&app, viewer.as_ref(), &id).await?;
-    let rows = gist::Entity::find()
+    let query = gist::Entity::find()
         .filter(visible())
         .filter(gist::Column::ForkOf.eq(id))
-        .filter(public_or_owned(viewer.as_ref()))
-        .all(&app.db)
-        .await
-        .map_err(internal)?;
-    gist_page(&app, &headers, &uri, rows).await
-}
-
-fn public_or_owned(viewer: Option<&User>) -> Condition {
-    Condition::any()
-        .add(gist::Column::Visibility.eq("public"))
-        .add_option(viewer.map(|user| gist::Column::OwnerId.eq(&user.id)))
+        .filter(public_or_owned(
+            viewer.as_ref().map(|user| user.id.as_str()),
+        ));
+    gist_page(&app, &headers, &uri, query).await
 }
 
 pub(super) async fn fork(

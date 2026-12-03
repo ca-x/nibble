@@ -4,6 +4,8 @@ info:
   version: '1.0.0'
   description: |
     Nibble serves its OpenGist-compatible REST operations under `/api/v1`.
+    The original `/api/user`, `/api/users` and gist snapshot routes are also
+    available. Gist operations shared with Nibble's API use `/api/v1`.
     Authentication schemes `Bearer` and `Token` are case insensitive.
     Both `read` and `write` tokens can read. Writes require `write` or `all`.
     A Nibble session cookie also authenticates REST requests. Instance login
@@ -111,11 +113,17 @@ paths:
       operationId: getGistRevision
       summary: Get a snapshot from the published history
       security: *optional
-      responses:
+      responses: &gistRevision
         '200': { description: Gist snapshot, content: *detailBody }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /api/gists/{uuid}/{sha}:
+    parameters: *revisionPath
+    get:
+      operationId: getOriginalGistRevision
+      security: *optional
+      responses: *gistRevision
   /api/v1/gists/{uuid}/commits:
     parameters: *gistPath
     get:
@@ -282,17 +290,32 @@ paths:
     get:
       operationId: getAuthenticatedUser
       security: *login
-      responses:
+      responses: &getSelf
         '200':
           description: Authenticated user and their email address
-          content:
+          content: &privateUser
             application/json: { schema: { $ref: '#/components/schemas/PrivateUser' } }
         '401': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: updateAuthenticatedUser
+      description: Update the caller's username, email or both. Requires a session or a token with `all` scope. Previous usernames remain valid in gist URLs.
+      security: *login
+      requestBody: &updateUserBody
+        required: true
+        content:
+          application/json: { schema: { $ref: '#/components/schemas/UpdateUser' } }
+      responses: &updateUser
+        '200': { description: Updated user, content: *privateUser }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
   /api/v1/user/{id}:
     get:
       operationId: getUserById
       security: *optional
-      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      parameters: &userId [{ name: id, in: path, required: true, schema: { type: string } }]
       responses: &getUser
         '200':
           description: User profile
@@ -335,6 +358,57 @@ paths:
     parameters: *userPath
     get:
       operationId: listUserForkedGists
+      security: *optional
+      parameters: *gistPaging
+      responses: *listUserGists
+  /api/user:
+    get:
+      operationId: getOriginalAuthenticatedUser
+      security: *login
+      responses: *getSelf
+    patch:
+      operationId: updateOriginalAuthenticatedUser
+      description: Same account permissions and request body as `PATCH /api/v1/user`.
+      security: *login
+      requestBody: *updateUserBody
+      responses: *updateUser
+  /api/user/{id}:
+    get:
+      operationId: getOriginalUserById
+      security: *optional
+      parameters: *userId
+      responses: *getUser
+  /api/users/{username}:
+    parameters: *userPath
+    get:
+      operationId: getOriginalUserByName
+      security: *optional
+      responses: *getUser
+  /api/users/{username}/gists:
+    parameters: *userPath
+    get:
+      operationId: listOriginalUserGists
+      security: *optional
+      parameters: *gistPaging
+      responses: *listUserGists
+  /api/users/{username}/liked:
+    parameters: *userPath
+    get:
+      operationId: listOriginalUserLikedGists
+      security: *optional
+      parameters: *gistPaging
+      responses: *listUserGists
+  /api/users/{username}/starred:
+    parameters: *userPath
+    get:
+      operationId: listOriginalUserStarredGists
+      security: *optional
+      parameters: *gistPaging
+      responses: *listUserGists
+  /api/users/{username}/forked:
+    parameters: *userPath
+    get:
+      operationId: listOriginalUserForkedGists
       security: *optional
       parameters: *gistPaging
       responses: *listUserGists
@@ -522,6 +596,18 @@ components:
         avatar_url: { type: string }
         type: { const: User }
         created_at: &date { type: string, format: date-time }
+    UpdateUser:
+      type: object
+      anyOf:
+        - required: [username]
+          properties:
+            username: { type: string }
+        - required: [email]
+          properties:
+            email: { type: string }
+      properties:
+        username: { type: [string, 'null'], description: New username with 2–24 letters, digits or dashes. }
+        email: { type: [string, 'null'], maxLength: 254, description: Use an empty string to clear the email address. }
     PrivateUser:
       allOf:
         - { $ref: '#/components/schemas/User' }

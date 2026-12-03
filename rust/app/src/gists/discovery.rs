@@ -194,9 +194,7 @@ async fn users(
 }
 
 async fn find_account(app: &App, username: &str) -> Result<account::Model> {
-    account::Entity::find()
-        .filter(account::Column::Username.eq(username.to_ascii_lowercase()))
-        .one(&app.db)
+    auth::names::resolve(&app.db, username)
         .await?
         .ok_or_else(Error::missing)
 }

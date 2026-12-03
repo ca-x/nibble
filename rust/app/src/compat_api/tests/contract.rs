@@ -32,7 +32,10 @@ async fn openapi_serves_the_compatibility_contract() -> anyhow::Result<()> {
             &["get", "patch", "delete"],
         ),
         ("/api/v1/gists/{uuid}/star", &["get", "put"]),
-        ("/api/v1/user", &["get"]),
+        ("/api/v1/user", &["get", "patch"]),
+        ("/api/user", &["get", "patch"]),
+        ("/api/users/{username}/gists", &["get"]),
+        ("/api/gists/{uuid}/{sha}", &["get"]),
         ("/{owner}/{identifier}.json", &["get"]),
         ("/api/v3/gists/{uuid}", &["get", "post"]),
         ("/api/graphql", &["post"]),
@@ -41,7 +44,6 @@ async fn openapi_serves_the_compatibility_contract() -> anyhow::Result<()> {
             assert!(paths[path][verb]["responses"].is_object(), "{verb} {path}");
         }
     }
-    assert!(paths["/api/v1/user"]["patch"].is_null());
     assert_eq!(
         spec["components"]["schemas"]["Comment"]["properties"]["id"]["type"],
         "string"
@@ -76,6 +78,75 @@ fn assert_refs(root: &Value, value: &Value) -> anyhow::Result<()> {
         }
         _ => {}
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn since_and_starred_lists_match_the_reference() -> anyhow::Result<()> {
+    let (_root, app) = fixture().await?;
+    let http = crate::router(app);
+    let owner = register(&http, "owner").await?;
+    let other = register(&http, "other").await?;
+    let public = create_gist(&http, &other, "public").await?;
+    let other_unlisted = create_gist(&http, &other, "unlisted").await?;
+    let own_unlisted = create_gist(&http, &owner, "unlisted").await?;
+    for id in [&public, &other_unlisted, &own_unlisted] {
+        assert_eq!(
+            request(
+                &http,
+                "PUT",
+                &format!("/api/v1/gists/{id}/star"),
+                Some(&owner),
+                None
+            )
+            .await?
+            .status,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let gist = request(&http, "GET", &format!("/api/v1/gists/{public}"), None, None)
+        .await?
+        .json();
+    let updated = gist["updated_at"].as_str().context("updated at")?;
+    let second = chrono::DateTime::parse_from_rfc3339(updated)?.timestamp();
+    let since =
+        chrono::DateTime::from_timestamp(second, 999_999_999).context("construct timestamp")?;
+    let since = since.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+    let result = request(
+        &http,
+        "GET",
+        &format!("/api/v1/gists/public?since={since}"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(result.status, StatusCode::OK);
+    assert_eq!(result.headers["x-total"], "1");
+    assert_eq!(result.json()[0]["id"], public);
+
+    let result = request(
+        &http,
+        "GET",
+        "/api/users/owner/starred?per_page=1",
+        Some(&owner),
+        None,
+    )
+    .await?;
+    assert_eq!(result.headers["x-total"], "2");
+    let result = request(&http, "GET", "/api/users/owner/starred", Some(&owner), None).await?;
+    let list = result.json();
+    let ids: Vec<_> = list
+        .as_array()
+        .context("starred list")?
+        .iter()
+        .filter_map(|entry| entry["id"].as_str())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&public.as_str()));
+    assert!(ids.contains(&own_unlisted.as_str()));
+    let outside = request(&http, "GET", "/api/users/owner/starred", Some(&other), None).await?;
+    assert_eq!(outside.json()[0]["id"], public);
+    assert_eq!(outside.headers["x-total"], "1");
     Ok(())
 }
 

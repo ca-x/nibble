@@ -682,7 +682,7 @@ async fn upgrades_legacy_comments_and_rejects_a_stale_edit_across_instances()
     // A committed DDL change can outlive a crash before the version is recorded.
     restarted
         .db
-        .execute_unprepared("DELETE FROM nibble_schema_versions WHERE version = 6")
+        .execute_unprepared("DELETE FROM nibble_schema_versions WHERE version >= 6")
         .await?;
     db::migrate(&restarted.db).await?;
     let second = App::new(Config::load(Some(&config))?).await?;

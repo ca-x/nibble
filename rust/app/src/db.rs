@@ -279,36 +279,32 @@ pub(crate) async fn connect(config: &Config) -> Result<DatabaseConnection> {
     Ok(db)
 }
 
-pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
+pub(crate) async fn create_table<E: EntityTrait>(db: &DatabaseConnection, entity: E) -> Result<()> {
     let backend = db.get_database_backend();
     let schema = Schema::new(backend);
-    async fn table<E: EntityTrait>(
-        db: &DatabaseConnection,
-        schema: &Schema,
-        entity: E,
-    ) -> Result<()> {
-        let backend = db.get_database_backend();
-        let table = schema
-            .create_table_from_entity(entity)
-            .if_not_exists()
-            .to_owned();
-        db.execute(backend.build(&table)).await?;
-        for mut index in schema.create_index_from_entity(entity) {
-            if matches!(backend, sea_orm::DbBackend::MySql) {
-                match db.execute(backend.build(&index)).await {
-                    Err(error) if error.to_string().contains("Duplicate key name") => {}
-                    result => {
-                        result?;
-                    }
+    let table = schema
+        .create_table_from_entity(entity)
+        .if_not_exists()
+        .to_owned();
+    db.execute(backend.build(&table)).await?;
+    for mut index in schema.create_index_from_entity(entity) {
+        if matches!(backend, sea_orm::DbBackend::MySql) {
+            match db.execute(backend.build(&index)).await {
+                Err(error) if error.to_string().contains("Duplicate key name") => {}
+                result => {
+                    result?;
                 }
-            } else {
-                db.execute(backend.build(index.if_not_exists())).await?;
             }
+        } else {
+            db.execute(backend.build(index.if_not_exists())).await?;
         }
-        Ok(())
     }
-    const VERSION: i32 = 6;
-    table(db, &schema, schema_version::Entity).await?;
+    Ok(())
+}
+
+pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
+    const VERSION: i32 = 7;
+    create_table(db, schema_version::Entity).await?;
     let installed = schema_version::Entity::find()
         .order_by_desc(schema_version::Column::Version)
         .one(db)
@@ -322,24 +318,24 @@ pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
         return Ok(());
     }
     if installed < 1 {
-        table(db, &schema, account::Entity).await?;
-        table(db, &schema, oauth_identity::Entity).await?;
-        table(db, &schema, session::Entity).await?;
-        table(db, &schema, access_token::Entity).await?;
-        table(db, &schema, ssh_key::Entity).await?;
-        table(db, &schema, gist::Entity).await?;
-        table(db, &schema, star::Entity).await?;
-        table(db, &schema, comment::Entity).await?;
-        table(db, &schema, github_account::Entity).await?;
-        table(db, &schema, github_link::Entity).await?;
-        table(db, &schema, github_push::Entity).await?;
-        table(db, &schema, setting::Entity).await?;
+        create_table(db, account::Entity).await?;
+        create_table(db, oauth_identity::Entity).await?;
+        create_table(db, session::Entity).await?;
+        create_table(db, access_token::Entity).await?;
+        create_table(db, ssh_key::Entity).await?;
+        create_table(db, gist::Entity).await?;
+        create_table(db, star::Entity).await?;
+        create_table(db, comment::Entity).await?;
+        create_table(db, github_account::Entity).await?;
+        create_table(db, github_link::Entity).await?;
+        create_table(db, github_push::Entity).await?;
+        create_table(db, setting::Entity).await?;
     }
     if installed < 2 {
         crate::totp::migrate(db).await?;
     }
     if installed < 3 {
-        table(db, &schema, crate::invite::invitation::Entity).await?;
+        create_table(db, crate::invite::invitation::Entity).await?;
     }
     if installed < 4 {
         crate::transport::migrate(db).await?;
@@ -349,6 +345,9 @@ pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
     }
     if installed < 6 {
         migrate_comment_edits(db).await?;
+    }
+    if installed < 7 {
+        crate::auth::names::migrate(db).await?;
     }
     schema_version::Entity::insert(schema_version::ActiveModel {
         version: Set(VERSION),

@@ -8,7 +8,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use crate::{
     App,
     auth::{self, User},
-    db::{account, comment, gist},
+    db::{comment, gist},
     error::{Error, Result},
     gists,
 };
@@ -125,9 +125,7 @@ async fn visible_alias(
     if reserved_owner(owner) {
         return Err(Error::missing());
     }
-    let owner = account::Entity::find()
-        .filter(account::Column::Username.eq(owner))
-        .one(&app.db)
+    let owner = auth::names::resolve(&app.db, owner)
         .await?
         .ok_or_else(Error::missing)?;
     let row = super::resolve_repository(app, &owner.id, repo)
