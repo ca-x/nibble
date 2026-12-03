@@ -14,6 +14,7 @@ if (nibbleEmbedded && (nibbleEmbedDark || nibbleEmbedLight)) nibbleApplyTheme(ni
 try {
   const preferences = JSON.parse(localStorage.getItem('nibble.preferences') || '{}')
   if (!nibbleEmbedded && (preferences.theme === 'light' || preferences.theme === 'dark')) nibbleApplyTheme(preferences.theme)
+  if (preferences.codeTheme === 'light' || preferences.codeTheme === 'one-dark') nibbleRoot.dataset.codeTheme = preferences.codeTheme
   if (preferences.lang === 'zh' || preferences.lang === 'en') {
     nibbleRoot.lang = preferences.lang === 'zh' ? 'zh-CN' : 'en'
   }

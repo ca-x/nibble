@@ -1,6 +1,7 @@
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button, LinkButton } from '@cloudflare/kumo/components/button'
 import { Switch } from '@cloudflare/kumo/components/switch'
+import { Select } from '@cloudflare/kumo/components/select'
 import { ArrowLeft, ArrowUpRight, Check, ChevronRight, CloudDownload, Code2, Copy, Info, KeyRound, Link2, Monitor, Moon, Plus, ShieldCheck, Sun, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
@@ -13,7 +14,7 @@ import { PluginSettings } from './plugins'
 import { ShareSettings } from './share-settings'
 import { PasskeySettings } from './auth/passkeys'
 import { AuthenticatorSettings } from './totp'
-import type { Language, Theme } from './preferences'
+import type { CodeTheme, Language, Theme } from './preferences'
 import { ButtonLink, Avatar, ConfirmDialog, copyText, Empty, ErrorNote, Loading, Notice, useResource } from './ui'
 import type { ConfirmAction } from './ui'
 
@@ -117,6 +118,13 @@ function Appearance() {
     </section>
     <section className="setting-group" aria-label={t('editor')}>
       <div className="setting-group-heading"><h3>{t('editor')}</h3></div>
+      <div className="setting-row">
+        <span><strong>{t('codeTheme')}</strong><small id="code-theme-help">{t('codeThemeHelp')}</small></span>
+        <Select<CodeTheme> className="code-theme-select" aria-label={t('codeTheme')} render={<button aria-describedby="code-theme-help" />} value={prefs.codeTheme}
+          onValueChange={codeTheme => { if (codeTheme) update({ codeTheme }) }} items={[
+            { value: 'auto', label: t('codeThemeAuto') }, { value: 'light', label: t('codeThemeLight') }, { value: 'one-dark', label: 'One Dark' },
+          ]} />
+      </div>
       <SettingRow label={t('indent')} hint={t('indentHelp')} control={<select value={prefs.indent} onChange={event => update({ indent: event.target.value as typeof prefs.indent })}>
         <option value="2">{t('spaces2')}</option><option value="4">{t('spaces4')}</option><option value="tab">{t('useTabs')}</option>
       </select>} />

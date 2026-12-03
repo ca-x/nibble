@@ -19,10 +19,21 @@ const languageNames: Record<string, { name: string; syntax: string; color: strin
   go: { name: 'Go', syntax: 'go', color: 'go' },
   ts: { name: 'TypeScript', syntax: 'typescript', color: 'typescript' },
   js: { name: 'JavaScript', syntax: 'javascript', color: 'javascript' },
+  c: { name: 'C', syntax: 'c', color: 'go' },
+  cpp: { name: 'C++', syntax: 'cpp', color: 'go' },
+  cs: { name: 'C#', syntax: 'csharp', color: 'config' },
+  java: { name: 'Java', syntax: 'java', color: 'go' },
+  kt: { name: 'Kotlin', syntax: 'kotlin', color: 'config' },
+  lua: { name: 'Lua', syntax: 'lua', color: 'config' },
+  php: { name: 'PHP', syntax: 'php', color: 'config' },
+  ps1: { name: 'PowerShell', syntax: 'powershell', color: 'shell' },
+  rb: { name: 'Ruby', syntax: 'ruby', color: 'rust' },
+  swift: { name: 'Swift', syntax: 'swift', color: 'rust' },
   py: { name: 'Python', syntax: 'python', color: 'python' },
   sh: { name: 'Shell', syntax: 'shellscript', color: 'shell' },
   zsh: { name: 'Shell', syntax: 'shellscript', color: 'shell' },
   bash: { name: 'Shell', syntax: 'shellscript', color: 'shell' },
+  fish: { name: 'Fish', syntax: 'fish', color: 'shell' },
   css: { name: 'CSS', syntax: 'css', color: 'css' },
   html: { name: 'HTML', syntax: 'html', color: 'markup' },
   xml: { name: 'XML', syntax: 'xml', color: 'markup' },
@@ -43,6 +54,10 @@ const languageNames: Record<string, { name: string; syntax: string; color: strin
 languageNames.tsx = { ...languageNames.ts, syntax: 'tsx' }
 languageNames.jsx = { ...languageNames.js, syntax: 'jsx' }
 languageNames.mermaid = languageNames.mmd
+languageNames.h = languageNames.c
+languageNames.cc = languageNames.cxx = languageNames.hpp = languageNames.cpp
+languageNames.kts = languageNames.kt
+languageNames.psd1 = languageNames.psm1 = languageNames.ps1
 
 export function filenameLanguage(filename: string | null | undefined) {
   const name = filename?.toLowerCase().split('/').at(-1)
@@ -101,7 +116,7 @@ function FileCode({ content, filename, targetLine }: { content: string; filename
   const lines = (content.endsWith('\n') ? content.slice(0, -1) : content).split('\n')
   return <div ref={scroll} className="code-scroll" role="group" tabIndex={0} aria-label={targetLine ? `${filename}:${targetLine}` : filename} style={{ tabSize: prefs.indent === '2' ? 2 : 4 }}>
     {(prefs.lineNumbers || targetLine) && <div className="line-numbers" aria-hidden="true">{lines.map((_, index) => <span key={index} className={index + 1 === targetLine ? 'search-target-line' : undefined}>{index + 1}</span>)}</div>}
-    <CodeBlock className="code-content" code={content} language={syntax} targetLine={targetLine} />
+    <CodeBlock className="code-content" code={content} language={syntax} targetLine={targetLine} gpu />
   </div>
 }
 

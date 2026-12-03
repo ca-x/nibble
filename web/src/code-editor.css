@@ -37,6 +37,21 @@
   padding-inline: .55rem;
 }
 
+.snippet-code-editor .cm-foldGutter .cm-gutterElement {
+  min-inline-size: 1.5rem;
+  text-align: center;
+}
+
+.snippet-code-editor .cm-foldPlaceholder {
+  background: var(--preview-gutter, var(--code-gutter));
+  border-color: var(--preview-edge, var(--rule));
+  color: var(--preview-muted, var(--muted));
+}
+
+@media (pointer: coarse) {
+  .snippet-code-editor .cm-foldGutter .cm-gutterElement { min-inline-size: 2rem; }
+}
+
 .snippet-code-editor .cm-editor:is(.cm-focused, :has(.cm-scroller:focus-visible, .cm-content:focus-visible)) {
   outline: 2px solid var(--focus, currentColor);
   outline-offset: -2px;

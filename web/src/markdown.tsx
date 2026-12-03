@@ -51,7 +51,7 @@ function MarkdownCodeBlock({ node, children, ...props }: ComponentPropsWithoutRe
     : undefined
   const source = code.children.map(child => child.type === 'text' ? child.value : '').join('')
   if (language?.toLowerCase() === 'mermaid') return <Mermaid content={source} />
-  return <CodeBlock code={source} language={language} scrollLabel={t('code')} />
+  return <CodeBlock code={source} language={language} scrollLabel={t('code')} gpu />
 }
 
 export default function MarkdownPreview({ content, tasks }: { content: string; tasks?: MarkdownTasks }) {

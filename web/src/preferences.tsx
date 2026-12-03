@@ -1,12 +1,15 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
+import './code-theme.css'
 
 export type Language = 'en' | 'zh'
 export type Theme = 'system' | 'light' | 'dark'
+export type CodeTheme = 'auto' | 'light' | 'one-dark'
 
 type Preferences = {
   lang: Language
   theme: Theme
+  codeTheme: CodeTheme
   indent: '2' | '4' | 'tab'
   lineNumbers: boolean
 }
@@ -106,7 +109,9 @@ const text = {
   filenamePlaceholder: ['File name, e.g. main.rs', '文件名，例如 main.rs'],
   indentSpaces: ['Spaces', '空格'], indentWidth: ['Indent width', '缩进宽度'], lineWrapping: ['Line wrapping', '自动换行'], noWrap: ['No wrap', '不自动换行'], softWrap: ['Wrap lines', '自动换行'],
   editorViewport: ['Code editor scroll area', '代码编辑器滚动区域'],
-  editorKeyboardHelp: ['Tab indents. Press Esc, then Tab to leave the editor.', 'Tab 插入缩进。按 Esc 后再按 Tab 可离开编辑器。'],
+  editorKeyboardHelp: ['Tab indents. Esc then Tab leaves the editor. Use the gutter to fold code.', 'Tab 插入缩进，按 Esc 再按 Tab 离开编辑器。可从左侧折叠代码。'],
+  foldLine: ['Fold line', '折叠此行'], unfoldLine: ['Unfold line', '展开此行'],
+  foldedCode: ['Folded code', '已折叠的代码'], unfoldCode: ['Unfold', '展开'],
   addFile: ['Add file', '添加文件'], uploadFile: ['Upload files', '上传文件'], removeFile: ['Remove file', '移除文件'],
   fileDrop: ['Drop files here or click to upload', '拖放文件或点击上传'],
   uploadLimit: ['UTF-8 text, up to 2 MiB total', 'UTF-8 文本，总计不超过 2 MiB'],
@@ -129,6 +134,8 @@ const text = {
   indent: ['Indentation', '缩进'], spaces2: ['2 spaces', '2 个空格'], spaces4: ['4 spaces', '4 个空格'], useTabs: ['Tabs', '制表符'],
   indentHelp: ['Set the indentation inserted inside the code editor.', '设置代码编辑器插入的缩进。'],
   lineNumbers: ['Show line numbers', '显示行号'], lineNumbersHelp: ['Display file line numbers beside the code.', '在代码旁显示文件行号。'],
+  codeTheme: ['Code theme', '代码配色'], codeThemeHelp: ['Colors for reading and editing code.', '用于代码阅读和编辑。'],
+  codeThemeAuto: ['Follow site appearance', '跟随站点外观'], codeThemeLight: ['CodeMirror Light', 'CodeMirror 浅色'],
   email: ['Email', '邮箱'],
   twoFactor: ['Two-factor authentication', '双重验证'],
   twoFactorHelp: ['Use an authenticator app to generate a code when you sign in.', '登录时使用身份验证器生成验证码。'],
@@ -268,6 +275,7 @@ export type Message = keyof typeof text
 const defaults: Preferences = {
   lang: navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en',
   theme: 'system',
+  codeTheme: 'auto',
   indent: '2',
   lineNumbers: true,
 }
@@ -279,6 +287,7 @@ function read(): Preferences {
     return {
       lang: stored.lang === 'zh' || stored.lang === 'en' ? stored.lang : defaults.lang,
       theme: ['system', 'light', 'dark'].includes(stored.theme) ? stored.theme : defaults.theme,
+      codeTheme: stored.codeTheme === 'light' || stored.codeTheme === 'one-dark' ? stored.codeTheme : defaults.codeTheme,
       indent: ['2', '4', 'tab'].includes(stored.indent) ? stored.indent : defaults.indent,
       lineNumbers: typeof stored.lineNumbers === 'boolean' ? stored.lineNumbers : defaults.lineNumbers,
     }
@@ -300,6 +309,9 @@ export function PreferenceProvider({ children, embeddedSearch }: { children: Rea
   const dark = embedParams.has('dark')
   const prefs = embedded ? { ...saved, theme: dark ? 'dark' : light ? 'light' : 'system' } as const : saved
   const { lang, theme } = prefs
+  useEffect(() => {
+    document.documentElement.dataset.codeTheme = prefs.codeTheme
+  }, [prefs.codeTheme])
   useEffect(() => {
     const root = document.documentElement
     root.lang = lang === 'zh' ? 'zh-CN' : 'en'

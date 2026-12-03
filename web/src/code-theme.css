@@ -1,0 +1,45 @@
+.setting-row > div:has(> .code-theme-select) { max-inline-size: 62%; }
+.setting-row .code-theme-select { inline-size: 100%; font-size: .8125rem; }
+
+@media (pointer: coarse) {
+  .setting-row .code-theme-select { min-block-size: 2.75rem; }
+}
+
+:root[data-code-theme='light'] {
+  --preview-scheme: light;
+  --preview-paper: #fff;
+  --preview-ink: #24292e;
+  --preview-gutter: #f5f6f8;
+  --preview-muted: #535d6c;
+  --preview-edge: #c8ced7;
+  --preview-target: #fff1bc;
+}
+
+:root[data-code-theme='one-dark'] {
+  --preview-scheme: dark;
+  --preview-paper: #282c34;
+  --preview-ink: #d4d8df;
+  --preview-gutter: #21252b;
+  --preview-muted: #a5aebd;
+  --preview-edge: #535d6c;
+  --preview-target: #414752;
+}
+
+:root:is([data-code-theme='light'], [data-code-theme='one-dark']) :is(
+  .code-scroll, .markdown pre, .preview-source > pre, .notebook-cell > pre, .revision-patch, .snippet-code-editor .cm-editor
+) {
+  color-scheme: var(--preview-scheme);
+  color: var(--preview-ink);
+  background: var(--preview-paper);
+}
+
+:root:is([data-code-theme='light'], [data-code-theme='one-dark']) :is(.line-numbers, .snippet-code-editor .cm-gutters) {
+  color: var(--preview-muted);
+  background: var(--preview-gutter);
+  border-color: var(--preview-edge);
+}
+
+:root:is([data-code-theme='light'], [data-code-theme='one-dark']) .search-target-line {
+  background: var(--preview-target);
+  outline-color: var(--preview-edge);
+}

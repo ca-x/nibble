@@ -1,9 +1,12 @@
 import { defaultKeymap, history, historyKeymap, indentMore } from '@codemirror/commands'
-import { bracketMatching, defaultHighlightStyle, HighlightStyle, indentOnInput, indentUnit, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
+import { bracketMatching, defaultHighlightStyle, foldGutter, foldKeymap, HighlightStyle, indentOnInput, indentUnit, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
+import type { LanguageSupport } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
 import { Annotation, Compartment, EditorState, Transaction } from '@codemirror/state'
+import { oneDark } from '@codemirror/theme-one-dark'
 import { EditorView, keymap, lineNumbers } from '@codemirror/view'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react'
+import { usePreferences } from './preferences'
 import './code-editor.css'
 
 type CodeEditorProps = {
@@ -22,6 +25,8 @@ type CodeEditorProps = {
 const settings = new Compartment()
 const syntax = new Compartment()
 const externalChange = Annotation.define<boolean>()
+const folding = foldGutter()
+let markdownSupport: Promise<LanguageSupport> | undefined
 
 const highlighting = HighlightStyle.define(defaultHighlightStyle.specs.map(spec => {
   if (typeof spec.color !== 'string') return spec
@@ -34,7 +39,6 @@ const editorExtensions = [
   history(),
   indentOnInput(),
   bracketMatching(),
-  syntaxHighlighting(highlighting),
   keymap.of([
     {
       key: 'Tab',
@@ -54,6 +58,7 @@ const editorExtensions = [
     },
     ...defaultKeymap,
     ...historyKeymap,
+    ...foldKeymap,
   ]),
   EditorView.domEventHandlers({
     focus(_event, view) {
@@ -67,6 +72,12 @@ const editorExtensions = [
 ]
 
 export default function CodeEditor({ value, filename, tabs, tabSize, wrap, showLineNumbers, label, scrollLabel, helpId, onChange }: CodeEditorProps) {
+  const { prefs, t } = usePreferences()
+  const codeTheme = prefs.codeTheme
+  const foldLine = t('foldLine')
+  const unfoldLine = t('unfoldLine')
+  const foldedCode = t('foldedCode')
+  const unfoldCode = t('unfoldCode')
   const host = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView>(null)
   const reportChange = useEffectEvent(onChange)
@@ -123,6 +134,9 @@ export default function CodeEditor({ value, filename, tabs, tabSize, wrap, showL
       EditorState.tabSize.of(tabSize),
       wrap ? EditorView.lineWrapping : [],
       showLineNumbers ? lineNumbers() : [],
+      EditorState.phrases.of({ 'Fold line': foldLine, 'Unfold line': unfoldLine, 'folded code': foldedCode, unfold: unfoldCode }),
+      folding,
+      codeTheme === 'one-dark' ? oneDark : syntaxHighlighting(codeTheme === 'light' ? defaultHighlightStyle : highlighting),
       EditorView.contentAttributes.of({
         'aria-label': label,
         'aria-describedby': helpId,
@@ -131,16 +145,19 @@ export default function CodeEditor({ value, filename, tabs, tabSize, wrap, showL
         spellcheck: 'false',
       }),
     ]) })
-  }, [tabs, tabSize, wrap, showLineNumbers, label, scrollLabel, helpId])
+  }, [tabs, tabSize, wrap, showLineNumbers, label, scrollLabel, helpId, codeTheme, foldLine, unfoldLine, foldedCode, unfoldCode])
 
   useEffect(() => {
     const view = editor.current
     if (!view) return
-    view.dispatch({ effects: syntax.reconfigure(language?.support ?? []) })
-    if (!language || language.support) return
+    const markdown = language?.name === 'Markdown'
+    view.dispatch({ effects: syntax.reconfigure(markdown ? [] : language?.support ?? []) })
+    if (!language || (!markdown && language.support)) return
 
     let active = true
-    void language.load().then(support => {
+    if (markdown) markdownSupport ??= import('@codemirror/lang-markdown').then(module => module.markdown({ codeLanguages: languages }))
+    const loaded = markdown ? markdownSupport : language.load()
+    void loaded?.then(support => {
       if (active) view.dispatch({ effects: syntax.reconfigure(support) })
     }, () => { /* The text editor stays available if a language module fails to load. */ })
     return () => { active = false }

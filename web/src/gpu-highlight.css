@@ -1,0 +1,24 @@
+[data-highlighter='gpu-lexer'] {
+  --gpu-comment: light-dark(#475467, #b2becd);
+  --gpu-string: light-dark(#032f62, #addcff);
+  --gpu-number: light-dark(#023b95, #91cbff);
+  --gpu-keyword: light-dark(#a0111f, #ff9492);
+  --gpu-type: light-dark(#813a00, #ffb757);
+  --gpu-function: light-dark(#6225a8, #dbb7ff);
+}
+
+:root[data-code-theme='one-dark'] [data-highlighter='gpu-lexer'] {
+  --gpu-comment: #a5aebd;
+  --gpu-string: #98c379;
+  --gpu-number: #d19a66;
+  --gpu-keyword: #c678dd;
+  --gpu-type: #e5c07b;
+  --gpu-function: #61afef;
+}
+
+.gpu-token-comment { color: var(--gpu-comment); }
+.gpu-token-string { color: var(--gpu-string); }
+.gpu-token-number, .gpu-token-constant { color: var(--gpu-number); }
+.gpu-token-keyword, .gpu-token-operator { color: var(--gpu-keyword); }
+.gpu-token-type { color: var(--gpu-type); }
+.gpu-token-function { color: var(--gpu-function); }
