@@ -1,0 +1,124 @@
+name: Recover Nibble v0.3.4 macOS amd64 archive
+on:
+  push:
+    branches: [release-recovery/v0.3.4-macos-amd64]
+permissions:
+  contents: read
+jobs:
+  native-archive:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v0.3.4
+          persist-credentials: false
+      - name: Verify tagged source
+        shell: bash
+        run: 'test "$(git rev-parse HEAD)" = "02b23a2d8dc53119365527082446a959842470a2"'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web assets
+        shell: bash
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Build the Intel archive from the release tag
+        shell: bash
+        env:
+          TARGET: x86_64-apple-darwin
+          PLATFORM: macos-amd64
+          RELEASE_TAG: v0.3.4
+        run: |
+          test "$(uname -m)" = arm64
+          if ! arch -x86_64 /usr/bin/true; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          arch -x86_64 /usr/bin/true
+          rustup toolchain install 1.97.1 --profile minimal --target "$TARGET"
+          cargo +1.97.1 build --locked --release -p nibble --target "$TARGET"
+          file "target/$TARGET/release/nibble" | grep -F 'Mach-O 64-bit executable x86_64'
+          python3 scripts/package-release.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nibble-macos-amd64
+          path: release-assets/*
+          if-no-files-found: error
+  publish-recovery:
+    needs: native-archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    steps:
+      - name: Check that only the original hosted macOS runner failed
+        id: original
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          for _ in {1..60}; do
+            details=$(gh run view 47154518562 --repo ca-x/nibble --json status,conclusion,jobs)
+            if jq -e '.status=="completed"' <<< "$details" >/dev/null; then
+              break
+            fi
+            sleep 15
+          done
+          if jq -e '.status=="completed" and .conclusion=="success"' <<< "$details" >/dev/null; then
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          jq -e '
+            .status=="completed" and (.conclusion=="failure" or .conclusion=="cancelled" or .conclusion=="timed_out") and
+            ([.jobs[] | select(.name | startswith("binaries (")) | select(.conclusion=="success")] | length) == 5 and
+            any(.jobs[]; (.name | contains("macos-15-intel, x86_64")) and (.conclusion=="cancelled" or .conclusion=="timed_out")) and
+            any(.jobs[]; .name=="image" and .conclusion=="success")
+          ' <<< "$details" >/dev/null
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: steps.original.outputs.publish == 'true'
+        with:
+          ref: v0.3.4
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        if: steps.original.outputs.publish == 'true'
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47154518562'
+          pattern: nibble-*
+          merge-multiple: true
+          path: release-assets
+      - uses: actions/download-artifact@v8
+        if: steps.original.outputs.publish == 'true'
+        with:
+          name: nibble-macos-amd64
+          path: release-assets
+      - name: Publish all six archives with the normal release script
+        if: steps.original.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v0.3.4
+        run: scripts/publish-release.sh
+      - uses: docker/setup-buildx-action@v4
+        if: steps.original.outputs.publish == 'true'
+      - uses: docker/login-action@v4
+        if: steps.original.outputs.publish == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Refresh the latest OCI alias if this is the latest release
+        if: steps.original.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [[ $(gh release view --json tagName --jq .tagName) == v0.3.4 ]]; then
+            docker buildx imagetools create --tag ghcr.io/ca-x/nibble:latest ghcr.io/ca-x/nibble:v0.3.4
+          fi
