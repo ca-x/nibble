@@ -23,14 +23,14 @@ The screenshots show `v0.1.0`.
 
 ## Run with Docker
 
-Run the `v0.2.1` image from GitHub Container Registry.
+Run the `v0.3.0` image from GitHub Container Registry.
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.2.1
+  ghcr.io/ca-x/nibble:v0.3.0
 ```
 
 Open `http://localhost:6157`. The first local account becomes the administrator. Remove the `2222` port mapping and set `OG_SSH_GIT_ENABLED=disabled` if you only use Git over HTTP. The `latest` tag tracks the latest stable GitHub release.
@@ -89,7 +89,7 @@ Set options in YAML or with environment variables. For the same key, Nibble chec
 
 Nibble accesses SQLite, PostgreSQL, and MySQL through SeaORM. Database URLs use `postgres://user@host/database` or `mysql://user@host/database`. With SQLite the database lives alongside the Git repositories and installation key in the data directory. Use one active Nibble instance per data directory. Back up the database, repositories and key at the same point. Stop writes during the snapshot, or use coordinated snapshots if the database is external.
 
-The database schema is at version 2. Nibble records completed upgrades and rejects databases written by a newer schema. Git stores file bytes and history. SeaORM stores current permissions, metadata and synchronization state. [Data and version design](docs/design.md)
+The database schema is at version 8. Nibble records completed upgrades and rejects databases written by a newer schema. Git stores file bytes and history. SeaORM stores current permissions, metadata and synchronization state. [Data and version design](docs/design.md)
 
 ## Sign-in and account security
 
@@ -101,9 +101,9 @@ The account deletion API, `DELETE /api/settings/account`, requires a signed-in b
 
 ## GitHub Gist sync
 
-Create a [GitHub OAuth App](https://github.com/settings/developers), enable Device Flow and set its client ID. In Nibble, open **Settings → GitHub**, start the connection, and confirm the displayed code on GitHub. GitHub authorizes Gist access with the `gist` scope.
+Create a GitHub OAuth App with Device Flow enabled. In **Settings → Plugins → Install plugins**, install **GitHub Gist** under **Sync**. In **Manage**, enter the Client ID, enable the plugin and save. You can also supply the Client ID through deployment configuration. Once enabled, open the **GitHub Gist** tab and confirm the device code on GitHub. The connection uses the `gist` scope. [GitHub OAuth Apps](https://github.com/settings/developers)
 
-Use **Pull from GitHub** for an immediate import or enable automatic pulls in Settings. Open a local snippet and explicitly select the push action to publish it to GitHub. Nibble reports a conflict when both copies have changed since their last common version.
+Choose manual sync, scheduled pull, scheduled push, or scheduled two-way sync. Scheduled pushes update linked public and unlisted snippets. Use the push action on a snippet to publish it to GitHub for the first time. Nibble reports a conflict when both copies changed since their last sync.
 
 ## Build from source
 

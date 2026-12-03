@@ -1,6 +1,6 @@
 import { Button } from '@cloudflare/kumo/components/button'
 import { Input } from '@cloudflare/kumo/components/input'
-import { Copy } from 'lucide-react'
+import { Copy, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from './api'
@@ -48,10 +48,10 @@ export function Invitations() {
     } catch (failure) { setError(failure) } finally { setBusy(false) }
   }
 
-  async function copy(code: string) {
+  async function copy(url: string) {
     setError(undefined)
     try {
-      await copyText(signupLink(code))
+      await copyText(url)
       setNotice(t('copied'))
     } catch (failure) { setError(failure) }
   }
@@ -71,22 +71,24 @@ export function Invitations() {
     {!!items.data?.length && <ul className="setting-group setting-list invitation-list" aria-label={t('invitations')}>
       {items.data.map(invitation => {
         const expiry = new Date(invitation.expires_at * 1000).toISOString()
-        const code = invitation.code
+        const url = invitation.code && signupLink(invitation.code)
         return <li key={invitation.id}>
           <div>
-            <strong>{t(invitation.revoked ? 'invitationRevoked' : code ? 'invitationActive' : 'invitationUnavailable')}</strong>
+            <strong>{t(invitation.revoked ? 'invitationRevoked' : url ? 'invitationActive' : 'invitationUnavailable')}</strong>
             <small>{invitation.uses} / {invitation.max_uses || t('invitationUnlimited')} · <time dateTime={expiry}>{time(expiry)}</time></small>
+            {url && <code className="invitation-url" aria-label={t('invitationLink')}>{url}</code>}
           </div>
-          {code && <div className="invitation-actions cluster">
-            <Button className="button" type="button" onClick={() => void copy(code)}><Copy size={16} aria-hidden="true" />{t('copyInvitation')}</Button>
+          <div className="invitation-actions cluster">
+            {url && <Button className="button" type="button" onClick={() => void copy(url)}><Copy size={16} aria-hidden="true" />{t('copyInvitation')}</Button>}
             <Button className="button" type="button" variant="secondary-destructive" onClick={() => setConfirm({
-              title: t('revokeInvitation'), body: t('revokeInvitationHelp'), label: t('revoke'), destroy: true,
+              title: t('deleteInvitation'), body: t('deleteInvitationHelp'), label: t('delete'), destroy: true,
               action: async () => {
                 await api(`/admin/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' })
                 items.refresh()
+                setNotice(t('invitationDeleted'))
               },
-            })}>{t('revoke')}</Button>
-          </div>}
+            })}><Trash2 size={16} aria-hidden="true" />{t('delete')}</Button>
+          </div>
         </li>
       })}
     </ul>}

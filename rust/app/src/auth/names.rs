@@ -54,19 +54,29 @@ pub(crate) async fn update_profile(
     let tx = db.begin().await?;
     let row = super::lock_account(&tx, id).await?;
     let mut profile = row.into_active_model();
-    if let Some(proposed) =
-        username.filter(|proposed| !profile.username.as_ref().eq_ignore_ascii_case(proposed))
-    {
-        let name = normalize_rename(proposed)?;
-        claim(&tx, &name, id).await?;
-        profile.username = Set(name);
-    }
+    rename(&tx, &mut profile, id, username).await?;
     if let Some(email) = email {
         profile.email = Set(email);
     }
     let updated = profile.update(&tx).await?;
     tx.commit().await?;
     Ok(updated)
+}
+
+pub(super) async fn rename(
+    tx: &DatabaseTransaction,
+    profile: &mut account::ActiveModel,
+    id: &str,
+    username: Option<&str>,
+) -> Result<()> {
+    if let Some(proposed) =
+        username.filter(|proposed| !profile.username.as_ref().eq_ignore_ascii_case(proposed))
+    {
+        let name = normalize_rename(proposed)?;
+        claim(tx, &name, id).await?;
+        profile.username = Set(name);
+    }
+    Ok(())
 }
 
 fn normalize_rename(value: &str) -> Result<String> {

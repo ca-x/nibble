@@ -120,15 +120,21 @@ async fn session_state(State(app): State<App>, headers: HeaderMap) -> Result<Jso
     let gist_write = user
         .as_ref()
         .is_some_and(|user| user.allow("write").is_ok());
+    let github_enabled = crate::github::enabled(&app).await?;
     Ok(Json(json!({
         "user": user,
         "gist_write": gist_write,
         "registration_open": registration_open(&app).await?,
         "require_login": gists_policy(&app).await?,
-        "github_device_enabled": app.config.github_client_id.is_some(),
+        "github_device_enabled": github_enabled,
+        "enabled_plugins": if github_enabled { &[crate::plugins::GITHUB_GIST.id][..] } else { &[] },
         "comments_enabled": app.config.comments_enabled,
         "upload_enabled": app.config.upload_enabled,
         "instance_name": app.config.instance_name,
+        "build": {
+            "version": env!("CARGO_PKG_VERSION"),
+            "repository": env!("CARGO_PKG_REPOSITORY"),
+        },
         "oauth_providers": crate::oauth::links(&app),
         "passkey_enabled": passkey::enabled(&app, &headers),
     })))
@@ -593,6 +599,7 @@ pub(crate) fn digest(text: &str) -> String {
 
 #[derive(Deserialize)]
 struct UpdateAccount {
+    username: Option<String>,
     email: Option<String>,
     display_name: Option<String>,
     current_password: Option<String>,
@@ -606,31 +613,54 @@ async fn update_account(
 ) -> Result<Json<User>> {
     let user = require(&app, &headers).await?;
     user.session_only()?;
-    let model = account::Entity::find_by_id(user.id)
-        .one(&app.db)
-        .await?
-        .ok_or_else(Error::missing)?;
-    let existing_hash = model.password_hash.clone();
-    let mut model = account::ActiveModel::from(model);
-    if let Some(email) = input.email {
+    let email = if let Some(email) = input.email {
         if email.len() > 254 || (!email.is_empty() && !email.contains('@')) {
             return Err(Error::bad("Enter a valid email address"));
         }
-        model.email = Set(email.trim().into());
-    }
-    if let Some(name) = input.display_name {
+        Some(email.trim().to_owned())
+    } else {
+        None
+    };
+    let display_name = if let Some(name) = input.display_name {
         if name.trim().is_empty() || name.len() > 100 {
             return Err(Error::bad("Use 1–100 bytes for the display name"));
         }
-        model.display_name = Set(name.trim().into());
-    }
-    if let Some(secret) = input.password {
-        if !verify(input.current_password.unwrap_or_default(), existing_hash).await? {
+        Some(name.trim().to_owned())
+    } else {
+        None
+    };
+    let credential = if let Some(secret) = input.password {
+        let existing = account::Entity::find_by_id(&user.id)
+            .one(&app.db)
+            .await?
+            .ok_or_else(Error::missing)?
+            .password_hash;
+        if !verify(input.current_password.unwrap_or_default(), existing.clone()).await? {
             return Err(Error::bad("Current password is incorrect"));
         }
-        model.password_hash = Set(hash(secret).await?);
+        Some((existing, hash(secret).await?))
+    } else {
+        None
+    };
+    let tx = app.db.begin().await?;
+    let row = lock_account(&tx, &user.id).await?;
+    let mut model = account::ActiveModel::from(row);
+    if let Some((existing, next)) = credential {
+        if model.password_hash.as_ref() != &existing {
+            return Err(Error::conflict("The credential changed. Try again."));
+        }
+        model.password_hash = Set(next);
     }
-    Ok(Json(model.update(&app.db).await?.into()))
+    names::rename(&tx, &mut model, &user.id, input.username.as_deref()).await?;
+    if let Some(email) = email {
+        model.email = Set(email);
+    }
+    if let Some(display_name) = display_name {
+        model.display_name = Set(display_name);
+    }
+    let updated = model.update(&tx).await?;
+    tx.commit().await?;
+    Ok(Json(updated.into()))
 }
 
 #[derive(Deserialize)]

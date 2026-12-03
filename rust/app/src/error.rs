@@ -17,6 +17,9 @@ impl Error {
     pub(crate) fn is_client_error(&self) -> bool {
         self.0.is_client_error()
     }
+    pub(crate) fn is_conflict(&self) -> bool {
+        self.0 == StatusCode::CONFLICT
+    }
     pub(crate) fn bad(message: impl Into<String>) -> Self {
         Self(StatusCode::BAD_REQUEST, message.into())
     }

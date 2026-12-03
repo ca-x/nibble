@@ -9,7 +9,9 @@ import './code-editor.css'
 type CodeEditorProps = {
   value: string
   filename: string
-  indent: '2' | '4' | 'tab'
+  tabs: boolean
+  tabSize: number
+  wrap: boolean
   showLineNumbers: boolean
   label: string
   scrollLabel: string
@@ -64,7 +66,7 @@ const editorExtensions = [
   }),
 ]
 
-export default function CodeEditor({ value, filename, indent, showLineNumbers, label, scrollLabel, helpId, onChange }: CodeEditorProps) {
+export default function CodeEditor({ value, filename, tabs, tabSize, wrap, showLineNumbers, label, scrollLabel, helpId, onChange }: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null)
   const editor = useRef<EditorView>(null)
   const reportChange = useEffectEvent(onChange)
@@ -117,8 +119,9 @@ export default function CodeEditor({ value, filename, indent, showLineNumbers, l
     view.scrollDOM.setAttribute('role', 'region')
     view.scrollDOM.setAttribute('aria-label', scrollLabel)
     view.dispatch({ effects: settings.reconfigure([
-      indentUnit.of(indent === 'tab' ? '\t' : ' '.repeat(Number(indent))),
-      EditorState.tabSize.of(indent === 'tab' ? 4 : Number(indent)),
+      indentUnit.of(tabs ? '\t' : ' '.repeat(tabSize)),
+      EditorState.tabSize.of(tabSize),
+      wrap ? EditorView.lineWrapping : [],
       showLineNumbers ? lineNumbers() : [],
       EditorView.contentAttributes.of({
         'aria-label': label,
@@ -128,7 +131,7 @@ export default function CodeEditor({ value, filename, indent, showLineNumbers, l
         spellcheck: 'false',
       }),
     ]) })
-  }, [indent, showLineNumbers, label, scrollLabel, helpId])
+  }, [tabs, tabSize, wrap, showLineNumbers, label, scrollLabel, helpId])
 
   useEffect(() => {
     const view = editor.current

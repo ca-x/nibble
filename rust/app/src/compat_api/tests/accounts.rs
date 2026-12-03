@@ -181,7 +181,7 @@ async fn legacy_names_survive_migration_and_competing_renames() -> anyhow::Resul
         .execute_unprepared("DROP TABLE account_names")
         .await?;
     app.db
-        .execute_unprepared("DELETE FROM nibble_schema_versions WHERE version = 7")
+        .execute_unprepared("DELETE FROM nibble_schema_versions WHERE version > 6")
         .await?;
     app.db
         .execute_unprepared(

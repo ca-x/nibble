@@ -5,7 +5,7 @@
 | 范围 | 当前缺口 | OpenGist 证据 |
 | --- | --- | --- |
 | 登录与双重验证 | 已有 Passkey 注册、无密码登录、第二因素验证和删除，LDAP bind 登录及首次创建账号，以及 TOTP、恢复码和 OAuth/OIDC 登录。LDAP 已用真实 OpenLDAP 验证。 | `internal/web/handlers/auth/webauthn.go`、`mfa.go`、`internal/config/config.go` |
-| 账户与邀请 | 本地注册及 OAuth/OIDC 首次注册支持限次、限时、可撤销的邀请。OAuth/OIDC 首次注册确认用户名，已有绑定的用户可直接登录。待确认注册保存在服务进程内，重启后需重新认证。REST 支持修改用户名和邮箱，旧用户名仍解析原账户和 Git 仓库。主动绑定和解绑 OAuth、Web 设置页的改名入口、头像管理与 Gravatar 仍待补齐。 | `internal/web/handlers/auth/oauth.go`、`settings/account.go`、`settings/avatar.go`、`admin/admin.go` |
+| 账户与邀请 | 本地注册及 OAuth/OIDC 首次注册支持限次、限时且可删除的邀请。OAuth/OIDC 首次注册确认用户名，已有绑定的用户可直接登录。待确认注册保存在服务进程内，重启后需重新认证。Web 和 REST 支持修改用户名及邮箱，旧用户名仍解析原账户和 Git 仓库。主动绑定和解绑 OAuth、头像管理与 Gravatar 仍待补齐。 | `internal/web/handlers/auth/oauth.go`、`settings/account.go`、`settings/avatar.go`、`admin/admin.go` |
 | 实例访问策略 | 已有允许注册和要求登录。缺关闭账号登录表单、匿名可打开单个公开或不公开列出的片段但不能浏览发现页，以及禁用 Gravatar。 | `docs/configuration/admin-panel.md`、`internal/web/middleware/` |
 | 浏览及搜索 | 已有自己的、公开的、已收藏和派生的片段列表，以及用户过滤和文字查询。发现页提供用户与话题目录及计数、按用户浏览公开活动、全站收藏与派生活动，以及片段的收藏者和派生列表。搜索仍扫描每片段最多 48 KiB 的投影，缺完整索引、搜索模式和外部 Meilisearch 配置。 | `internal/web/server/handler.go`、`internal/index/`、`docs/configuration/cheat-sheet.md` |
 | 文件、修订与嵌入 | 已有 Markdown、CSV、代码高亮、Raw、ZIP、Mermaid 及只读 Jupyter Notebook。修订历史可打开差异和任意快照，评论有直达链接，iframe 及 `/<owner>/<gist>.js` 支持按文件嵌入和主题选择。命名链接可打开修订列表、快照及评论，旧别名仍有效。Markdown 单行任务标记可通过现有 Gist 编辑接口写回。旧版快照、嵌入和跨行标记保持只读。OpenGist 独立 `/checkbox` 写入端点、上传暂存与撤销接口待补齐。修订差异按需加载 Git 补丁，最多 80 KiB。OpenGist 在修订列表内显示逐文件差异和增删统计。 | `internal/render/`、`templates/pages/gist.html`、`internal/web/handlers/gist/revisions.go`、`docs/usage/embed.md` |

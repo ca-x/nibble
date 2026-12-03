@@ -45,7 +45,7 @@ pub(crate) mod invitation {
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/admin/invitations", get(list).post(create))
-        .route("/api/admin/invitations/{id}", delete(revoke))
+        .route("/api/admin/invitations/{id}", delete(remove))
 }
 
 #[derive(Deserialize)]
@@ -149,21 +149,13 @@ async fn create(
     Ok(no_store(StatusCode::CREATED, summary(&app, row)))
 }
 
-async fn revoke(
+async fn remove(
     State(app): State<App>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     administrator(&app, &headers).await?;
-    invitation::Entity::update_many()
-        .col_expr(
-            invitation::Column::RevokedAt,
-            Expr::value(Utc::now().timestamp()),
-        )
-        .filter(invitation::Column::Id.eq(id))
-        .filter(invitation::Column::RevokedAt.is_null())
-        .exec(&app.db)
-        .await?;
+    invitation::Entity::delete_by_id(id).exec(&app.db).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

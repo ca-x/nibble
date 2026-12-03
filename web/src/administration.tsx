@@ -35,7 +35,7 @@ export function Administration({ session, refresh }: { session: Session | undefi
   function reconcile() {
     setConfirm({ title: t('reconcileQuestion'), body: t('reconcileHint'), label: t('reconcile'), action: async () => {
       const { repositories } = await api<{ repositories: number }>('/admin/reconcile', { method: 'POST' })
-      setNotice(lang === 'zh' ? `已校对 ${repositories} 个仓库。` : `Reconciled ${repositories} repositories.`)
+      setNotice(lang === 'zh' ? `已扫描 ${repositories} 个仓库。` : `Scanned ${repositories} repositories.`)
     } })
   }
 

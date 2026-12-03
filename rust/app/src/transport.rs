@@ -339,6 +339,18 @@ pub(crate) async fn canonical_name(app: &App, owner: &str, id: &str) -> Result<O
     Ok(names::canonical(&app.db, owner, id).await?)
 }
 
+pub(crate) async fn claim_name(
+    db: &sea_orm::DatabaseTransaction,
+    owner: &str,
+    id: &str,
+    name: &str,
+) -> Result<()> {
+    if !names::claim(db, owner, id, name).await? {
+        return Err(Error::conflict("This custom URL is already in use"));
+    }
+    Ok(())
+}
+
 pub(crate) async fn access(
     app: &App,
     user: Option<&User>,

@@ -129,6 +129,7 @@ pub(crate) struct Summary {
     revision: String,
     version: String,
     clone_url: String,
+    named_path: Option<String>,
     ssh_url: Option<String>,
     expires_at: Option<String>,
     fork_of: Option<String>,
@@ -419,6 +420,9 @@ async fn summary(
     let canonical = crate::transport::canonical_name(app, &row.owner_id, &row.id).await?;
     let clone_name = canonical.as_deref().unwrap_or(&row.id);
     let clone_url = format!("{origin}/git/{owner}/{clone_name}.git");
+    let named_path = canonical
+        .as_deref()
+        .map(|name| format!("/gists/by-name/{owner}/{name}"));
     let ssh_url = (app.config.ssh_mode != "disabled").then(|| {
         let parsed = url::Url::parse(&origin).ok();
         let host = app
@@ -453,6 +457,7 @@ async fn summary(
         github_id,
         revision: row.revision.unwrap_or_default(),
         clone_url,
+        named_path,
         ssh_url,
         expires_at: row.expires_at,
         fork_of: row.fork_of,
@@ -639,14 +644,33 @@ async fn get_gist(
     Ok(Json(full(&app, &headers, user.as_ref(), row).await?))
 }
 
+#[derive(Deserialize)]
+struct Create {
+    #[serde(flatten)]
+    edit: Edit,
+    slug: Option<String>,
+}
+
 async fn create(
     State(app): State<App>,
     headers: HeaderMap,
-    Json(edit): Json<Edit>,
+    Json(input): Json<Create>,
 ) -> Result<(StatusCode, Json<Gist>)> {
     let user = auth::require(&app, &headers).await?;
     let _guard = app.writer.lock().await;
-    let row = create_locked(&app, &user, edit, None, None).await?;
+    let slug = input
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            crate::git::git_name(value).ok_or_else(|| {
+                Error::bad("Use up to 32 letters, numbers or dashes for the custom URL")
+            })
+        })
+        .transpose()?;
+    let edit = normalize(input.edit, false)?;
+    let row = create_intent_locked(&app, &user, edit, None, None, slug.as_deref()).await?;
     Ok((
         StatusCode::CREATED,
         Json(full(&app, &headers, Some(&user), row).await?),
@@ -662,7 +686,7 @@ pub(crate) async fn create_locked(
 ) -> Result<gist::Model> {
     user.allow("write")?;
     let edit = normalize(edit, fork_of.is_some())?;
-    create_intent_locked(app, user, edit, fork_of, fixed_id).await
+    create_intent_locked(app, user, edit, fork_of, fixed_id, None).await
 }
 
 /// Creates a Gist from an OpenGist request that has already passed wire validation.
@@ -671,7 +695,7 @@ pub(crate) async fn create_compat_locked(
     user: &User,
     edit: Edit,
 ) -> Result<gist::Model> {
-    create_intent_locked(app, user, edit, None, None).await
+    create_intent_locked(app, user, edit, None, None, None).await
 }
 
 async fn create_intent_locked(
@@ -680,6 +704,7 @@ async fn create_intent_locked(
     mut edit: Edit,
     fork_of: Option<String>,
     fixed_id: Option<String>,
+    slug: Option<&str>,
 ) -> Result<gist::Model> {
     user.allow("write")?;
     if auth::user_by_id(app, &user.id).await?.is_none() {
@@ -697,7 +722,7 @@ async fn create_intent_locked(
         return finish(app, row).await;
     }
     let now = db::now();
-    let row = gist::ActiveModel {
+    let draft = gist::ActiveModel {
         id: Set(id),
         owner_id: Set(user.id.clone()),
         visibility: Set(edit.visibility.text().into()),
@@ -721,9 +746,16 @@ async fn create_intent_locked(
             fork: fork_of,
             files: IntentFiles::Replace,
         })?)),
-    }
-    .insert(&app.db)
-    .await?;
+    };
+    let row = if let Some(slug) = slug {
+        let tx = app.db.begin().await?;
+        let row = draft.insert(&tx).await?;
+        crate::transport::claim_name(&tx, &user.id, &row.id, slug).await?;
+        tx.commit().await?;
+        row
+    } else {
+        draft.insert(&app.db).await?
+    };
     finish(app, row).await
 }
 
@@ -1303,7 +1335,7 @@ pub(crate) async fn fork_locked(
         version: None,
         expires_at: None,
     };
-    create_intent_locked(app, user, edit, Some(source.id), None).await
+    create_intent_locked(app, user, edit, Some(source.id), None, None).await
 }
 
 async fn forks(
@@ -1607,5 +1639,5 @@ async fn admin_gists(State(app): State<App>, headers: HeaderMap) -> Result<Json<
 
 async fn admin_reconcile(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {
     admin(&app, &headers).await?;
-    Ok(Json(json!({"repositories": reconcile(&app).await?})))
+    Ok(Json(json!({"repositories": crate::reconcile(&app).await?})))
 }

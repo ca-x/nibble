@@ -23,14 +23,14 @@ Nibble 是自托管的 Git 代码片段库。可以在浏览器或 Git 客户端
 
 ## 用 Docker 运行
 
-从 GitHub Container Registry 拉取并运行 `v0.2.1` 镜像。
+从 GitHub Container Registry 拉取并运行 `v0.3.0` 镜像。
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.2.1
+  ghcr.io/ca-x/nibble:v0.3.0
 ```
 
 打开 `http://localhost:6157`。第一个本地账号会成为管理员。只需要 Git HTTP 时，可以移除 `2222` 端口映射，并设置 `OG_SSH_GIT_ENABLED=disabled`。`latest` 跟随最新的 GitHub 稳定发行版。
@@ -89,7 +89,7 @@ Windows 下运行 `nibble.exe`。默认数据目录为 `~/.nibble`，默认监�
 
 Nibble 通过 SeaORM 访问 SQLite、PostgreSQL 和 MySQL。数据库 URL 可用 `postgres://user@host/database` 或 `mysql://user@host/database`。使用 SQLite 时，数据库与 Git 仓库和实例密钥一同保存在数据目录。每个数据目录只运行一个 Nibble 实例。备份请保留同一时点的数据库、Git 仓库和实例密钥，快照期间暂停写入。使用外部数据库时可以协调两个存储位置的快照。
 
-当前数据库结构版本为 2。Nibble 记录已完成的升级，拒绝打开版本更高的数据库。Git 保存文件与版本历史，SeaORM 管理当前权限、元数据和同步状态。[数据与版本设计](docs/design.md)
+当前数据库结构版本为 8。Nibble 记录已完成的升级，拒绝打开版本更高的数据库。Git 保存文件与版本历史，SeaORM 管理当前权限、元数据和同步状态。[数据与版本设计](docs/design.md)
 
 ## 登录和账号安全
 
@@ -101,9 +101,9 @@ Nibble 通过 SeaORM 访问 SQLite、PostgreSQL 和 MySQL。数据库 URL 可用
 
 ## GitHub Gist 同步
 
-创建 [GitHub OAuth App](https://github.com/settings/developers)，启用 Device Flow，并配置它的 Client ID。在 Nibble 打开 **设置 → GitHub**，发起连接，在 GitHub 页面确认界面显示的设备代码。GitHub 通过 `gist` 权限授予 Gist 访问。
+创建 GitHub OAuth App 并启用 Device Flow。在 **设置 → 插件 → 安装插件** 的「同步」分类安装 **GitHub Gist**，再到「管理」填写 Client ID、启用插件并保存。也可通过部署配置提供 Client ID。启用后，在 **GitHub Gist** 标签发起连接并到 GitHub 确认设备码。连接使用 `gist` 权限。 [GitHub OAuth App](https://github.com/settings/developers)
 
-可以手动点击 **从 GitHub 拉取**，也可以在设置中开启定时拉取。要发布本地片段，打开片段并选择推送到 GitHub。本地和远程在上次同步后均有修改时，Nibble 会报告冲突。
+可选择仅手动、定时拉取、定时推送和定时双向同步。定时推送只更新已关联的公开或链接可见片段。首次发布请在片段的操作菜单中选择推送到 GitHub。两边在上次同步后都有修改时，Nibble 会报告冲突。
 
 ## 从源码构建
 

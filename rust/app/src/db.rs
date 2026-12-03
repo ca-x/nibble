@@ -199,6 +199,7 @@ pub(crate) mod github_account {
         pub(crate) username: String,
         pub(crate) credential: String,
         pub(crate) auto_pull: bool,
+        pub(crate) auto_push: bool,
         pub(crate) interval_minutes: i32,
         pub(crate) last_sync: Option<String>,
         pub(crate) error: Option<String>,
@@ -303,7 +304,7 @@ pub(crate) async fn create_table<E: EntityTrait>(db: &DatabaseConnection, entity
 }
 
 pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
-    const VERSION: i32 = 7;
+    const VERSION: i32 = 8;
     create_table(db, schema_version::Entity).await?;
     let installed = schema_version::Entity::find()
         .order_by_desc(schema_version::Column::Version)
@@ -348,6 +349,9 @@ pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
     }
     if installed < 7 {
         crate::auth::names::migrate(db).await?;
+    }
+    if installed < 8 {
+        crate::github::migrate(db).await?;
     }
     schema_version::Entity::insert(schema_version::ActiveModel {
         version: Set(VERSION),

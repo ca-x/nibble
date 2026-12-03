@@ -279,8 +279,8 @@ function App() {
           <Route path="/gists/:id" element={<Library session={session.data} />} />
           <Route path="/gists/:id/stars" element={<GistDiscovery kind="stars" />} />
           <Route path="/gists/:id/forks" element={<GistDiscovery kind="forks" />} />
-          <Route path="/gists/:id/edit" element={<RequireUser user={user}><Editor allowUpload={session.data?.upload_enabled} /></RequireUser>} />
-          <Route path="/new" element={<RequireUser user={user}><Editor allowUpload={session.data?.upload_enabled} /></RequireUser>} />
+          <Route path="/gists/:id/edit" element={<RequireUser user={user}><Editor username={user?.username} allowUpload={session.data?.upload_enabled} /></RequireUser>} />
+          <Route path="/new" element={<RequireUser user={user}><Editor username={user?.username} allowUpload={session.data?.upload_enabled} /></RequireUser>} />
           <Route path="/settings" element={<Settings session={session.data} onUser={setUser} refresh={session.refresh} />} />
           <Route path="/settings/:page" element={<Settings session={session.data} onUser={setUser} refresh={session.refresh} />} />
           <Route path="*" element={<Empty icon={<Search size={26} />} title={t('notFound')}><ButtonLink className="button" to="/">{t('back')}</ButtonLink></Empty>} />

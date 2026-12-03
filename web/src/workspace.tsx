@@ -269,6 +269,7 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
           <DropdownMenu.Trigger render={<Button ref={more} shape="square" className="icon-button" aria-label={t('more')} />}><MoreHorizontal size={21} aria-hidden="true" /></DropdownMenu.Trigger>
           <DropdownMenu.Content align="end" className="nibble-dropdown">
             <DropdownMenu.Item onClick={() => void action(async () => { await copyText(link); setNotice('copied') })} icon={<Link2 size={16} aria-hidden="true" />}>{t('share')}</DropdownMenu.Item>
+            {gist.named_path && <DropdownMenu.Item onClick={() => void action(async () => { await copyText(`${location.origin}${gist.named_path}${shareSearch}`); setNotice('copied') })} icon={<Link2 size={16} aria-hidden="true" />}>{t('copyNamedLink')}</DropdownMenu.Item>}
             {gist.clone_url && <DropdownMenu.Item onClick={() => void action(async () => { await copyText(gist.clone_url!); setNotice('copied') })} icon={<Clipboard size={16} aria-hidden="true" />}>{t('clone')}</DropdownMenu.Item>}
             {gist.ssh_url && <DropdownMenu.Item onClick={() => void action(async () => { await copyText(gist.ssh_url!); setNotice('copied') })} icon={<Clipboard size={16} aria-hidden="true" />}>{t('cloneSsh')}</DropdownMenu.Item>}
             {gist.visibility !== 'private' && <DropdownMenu.Item onClick={() => setEmbed(true)} icon={<Code2 size={16} aria-hidden="true" />}>{t('embedSnippet')}</DropdownMenu.Item>}
@@ -281,7 +282,7 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
             })} icon={<GitFork size={16} aria-hidden="true" />}>{t('fork')}{gist.forks > 0 ? ` (${gist.forks})` : ''}</DropdownMenu.Item>}
             {canPublish && (github.data?.connected
               ? <DropdownMenu.Item onClick={pushGitHub} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('push')}</DropdownMenu.Item>
-              : !github.loading && <DropdownMenu.LinkItem render={<Link to="/settings/github" />} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('connect')}</DropdownMenu.LinkItem>)}
+              : !github.loading && <DropdownMenu.LinkItem render={<Link to="/settings/plugins?tab=github-gist" />} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('connect')}</DropdownMenu.LinkItem>)}
             {canManage && !containsBinary && <DropdownMenu.Item onClick={scheduleArchive} icon={<Archive size={16} aria-hidden="true" />}>{t(gist.archived ? 'unarchive' : 'archive')}</DropdownMenu.Item>}
             {canManage && <DropdownMenu.Item variant="danger" onClick={() => setConfirm({ title: t('deleteQuestion'), body: t('deleteHelp'), label: t('delete'), destroy: true, action: async () => {
               await api<void>(path, { method: 'DELETE' })

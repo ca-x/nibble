@@ -1,14 +1,15 @@
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button, LinkButton } from '@cloudflare/kumo/components/button'
 import { Switch } from '@cloudflare/kumo/components/switch'
-import { ArrowLeft, ArrowUpRight, Check, ChevronRight, CloudDownload, Code2, Copy, KeyRound, Link2, Monitor, Moon, Plus, ShieldCheck, Sun, UserRound } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Check, ChevronRight, CloudDownload, Code2, Copy, Info, KeyRound, Link2, Monitor, Moon, Plus, ShieldCheck, Sun, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { Navigate, NavLink, useNavigate, useParams } from 'react-router-dom'
-import { api } from './api'
-import type { DeviceCode, DeviceStatus, GitHubStatus, PullResult, Session, SshKey, Token, TokenScope, User } from './api'
+import { api, ApiError } from './api'
+import type { BuildInfo, DeviceCode, DeviceStatus, GitHubStatus, Session, SshKey, SyncResult, Token, TokenScope, User } from './api'
 import { usePreferences } from './preferences'
 import { Administration } from './administration'
+import { PluginSettings } from './plugins'
 import { PasskeySettings } from './auth/passkeys'
 import { AuthenticatorSettings } from './totp'
 import type { Language, Theme } from './preferences'
@@ -21,8 +22,9 @@ const settingsPages = [
   { name: 'security', href: 'security', icon: ShieldCheck },
   { name: 'sshKeys', href: 'ssh-keys', icon: Code2 },
   { name: 'tokens', href: 'tokens', icon: KeyRound },
-  { name: 'github', href: 'github', icon: Link2 },
+  { name: 'plugins', href: 'plugins', icon: Link2 },
   { name: 'administration', href: 'administration', icon: ShieldCheck },
+  { name: 'about', href: 'about', icon: Info },
 ] as const
 
 function SettingRow({ label, hint, control }: { label: string; hint?: string; control: ReactNode }) {
@@ -35,14 +37,19 @@ export function Settings({ session, onUser, refresh }: { session: Session | unde
   const { page } = useParams()
   const go = useNavigate()
   const section = settingsPages.find(entry => entry.href === page)
-  const accessible = settingsPages.filter(entry => entry.name === 'administration' ? user?.admin : user || entry.name === 'appearance')
+  const hasPlugins = Boolean(user && (user.admin || session?.enabled_plugins?.length))
+  const accessible = settingsPages.filter(entry => entry.name === 'administration' ? user?.admin
+    : entry.name === 'plugins' ? hasPlugins : user || entry.name === 'appearance' || entry.name === 'about')
+  if (page === 'github') return <Navigate to={hasPlugins ? '/settings/plugins?tab=github-gist' : '/settings/profile'} replace />
   if (!section) return <Navigate to={user ? '/settings/profile' : '/settings/appearance'} replace />
-  if (!user && section.name !== 'appearance') return <Navigate to={`/signin?next=${encodeURIComponent(`/settings/${section.href}`)}`} replace />
+  if (!user && section.name !== 'appearance' && section.name !== 'about') return <Navigate to={`/signin?next=${encodeURIComponent(`/settings/${section.href}`)}`} replace />
 
   if (section.name === 'administration' && !user?.admin) return <Navigate to="/settings/profile" replace />
+  if (section.name === 'plugins' && !hasPlugins) return <Navigate to="/settings/profile" replace />
   const pane = section.name === 'administration' ? <Administration session={session} refresh={refresh} />
+    : section.name === 'about' ? <About build={session?.build} />
     : section.name === 'appearance' ? <Appearance />
-    : section.name === 'github' ? <GitHubSettings />
+    : section.name === 'plugins' && user ? <PluginSettings enabled={session?.enabled_plugins ?? []} admin={user.admin} refresh={refresh} github={<GitHubSettings />} />
       : section.name === 'tokens' ? <Credentials kind="tokens" />
         : section.name === 'sshKeys' ? <Credentials kind="ssh-keys" />
           : section.name === 'security' ? <Security /> : user && <Profile key={user.id} user={user} onUser={onUser} />
@@ -63,6 +70,20 @@ export function Settings({ session, onUser, refresh }: { session: Session | unde
       <div key={section.name} className="settings-pane">{pane}</div>
     </div>
   </section>
+}
+
+function About({ build }: { build?: BuildInfo }) {
+  const { t } = usePreferences()
+  return <>
+    <h2>{t('about')}</h2>
+    <section className="setting-group" aria-labelledby="about-name">
+      <div className="about-identity"><img src="/nibble.png" alt="" width={64} height={64} /><h3 id="about-name">Nibble</h3></div>
+      {build && <dl className="about-details">
+        <div className="setting-row"><dt>{t('version')}</dt><dd><code>{build.version}</code></dd></div>
+        <div className="setting-row"><dt>{t('sourceRepository')}</dt><dd><a href={build.repository} target="_blank" rel="noreferrer">{build.repository.replace(/^https:\/\//, '')}<ArrowUpRight size={15} aria-hidden="true" /></a></dd></div>
+      </dl>}
+    </section>
+  </>
 }
 
 function Appearance() {
@@ -102,6 +123,7 @@ function Appearance() {
 
 function Profile({ user, onUser }: { user: User; onUser: (user: User) => void }) {
   const { t } = usePreferences()
+  const [username, setUsername] = useState(user.username)
   const [email, setEmail] = useState(user.email ?? '')
   const [name, setName] = useState(user.display_name || user.username)
   const [saving, setSaving] = useState(false)
@@ -113,16 +135,17 @@ function Profile({ user, onUser }: { user: User; onUser: (user: User) => void })
     setError(undefined)
     setSaved(false)
     try {
-      const changed = await api<User>('/settings/account', { method: 'PATCH', body: { email, display_name: name } })
-      onUser(changed ?? { ...user, email, display_name: name })
+      const changed = await api<User>('/settings/account', { method: 'PATCH', body: { username: username === user.username ? undefined : username, email, display_name: name } })
+      setUsername(changed.username)
+      onUser(changed)
       setSaved(true)
     } catch (failure) { setError(failure) } finally { setSaving(false) }
   }
   return <><h2>{t('profile')}</h2><form className="setting-group setting-form" onSubmit={event => void save(event)}>
-    <label className="field"><span>{t('username')}</span><Input value={user.username} readOnly autoComplete="username" /></label>
+    <label className="field"><span>{t('username')}</span><Input value={username} onChange={event => { setUsername(event.target.value); setError(undefined); setSaved(false) }} autoComplete="username" required spellCheck={false} pattern={username.toLowerCase() === user.username ? undefined : '[a-zA-Z0-9][a-zA-Z0-9\\-]{1,23}'} aria-describedby="profile-username-help" /><small id="profile-username-help">{t('renameHelp')}</small></label>
     <label className="field"><span>{t('displayName')}</span><Input value={name} onChange={event => setName(event.target.value)} autoComplete="nickname" required maxLength={100} /></label>
     <label className="field"><span>{t('email')}</span><Input type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" /></label>
-    {error != null && <ErrorNote error={error} />}
+    {error instanceof ApiError && error.status === 409 ? <p className="error-note" role="alert">{t('usernameTaken')}</p> : error != null && <ErrorNote error={error} />}
     {saved && <Notice close={() => setSaved(false)}>{t('saved')}</Notice>}
     <Button variant="primary" type="submit" className="button primary" disabled={saving}>{t('saveProfile')}</Button>
   </form></>
@@ -220,7 +243,7 @@ function GitHubSettings() {
   const [device, setDevice] = useState<DeviceCode | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>()
-  const [result, setResult] = useState<PullResult>()
+  const [result, setResult] = useState<SyncResult>()
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
 
   const complete = useCallback(() => { setDevice(null); refresh() }, [refresh])
@@ -237,8 +260,18 @@ function GitHubSettings() {
   }
 
   const summary = result && (lang === 'zh'
-    ? `已导入 ${result.imported} 条，更新 ${result.updated} 条，${result.conflicts} 条存在冲突。${result.skipped ? `已跳过 ${result.skipped} 条。` : ''}`
-    : `Imported ${result.imported}, updated ${result.updated}, ${result.conflicts} conflicts.${result.skipped ? ` Skipped ${result.skipped}.` : ''}`)
+    ? `导入 ${result.imported} 条，更新 ${result.updated} 条，推送 ${result.pushed} 条。冲突 ${result.conflicts} 条，跳过 ${result.skipped} 条。`
+    : `Imported ${result.imported}, updated ${result.updated}, pushed ${result.pushed}. ${result.conflicts} conflicts, ${result.skipped} skipped.`)
+
+  const mode = data?.auto_pull ? (data.auto_push ? 'both' : 'pull') : data?.auto_push ? 'push' : 'manual'
+
+  function saveSync(next: string, interval_minutes: number) {
+    return work(async () => {
+      setData(await api<GitHubStatus>('/github', { method: 'PATCH', body: {
+        auto_pull: next === 'pull' || next === 'both', auto_push: next === 'push' || next === 'both', interval_minutes,
+      } }))
+    })
+  }
 
   return <>
     <h2>{t('github')}</h2>
@@ -259,19 +292,16 @@ function GitHubSettings() {
       </section>
       {data.connected && <section className="setting-group" aria-label={t('sync')}>
         <div className="setting-group-heading"><h3>{t('sync')}</h3></div>
-        <SettingRow label={t('autoPull')} hint={t('autoPullHelp')} control={<Switch className="setting-switch" aria-label={t('autoPull')} checked={data.auto_pull} disabled={busy} onCheckedChange={auto_pull => {
-          void work(async () => setData(await api<GitHubStatus>('/github', { method: 'PATCH', body: { auto_pull, interval_minutes: data.interval_minutes } })))
-        }} />} />
-        {data.auto_pull && <SettingRow label={t('interval')} control={<select value={data.interval_minutes} disabled={busy} onChange={event => {
-          const interval_minutes = Number(event.target.value)
-          void work(async () => setData(await api<GitHubStatus>('/github', { method: 'PATCH', body: { auto_pull: true, interval_minutes } })))
-        }}>
+        <SettingRow label={t('syncMode')} hint={t('syncModeHelp')} control={<select value={mode} disabled={busy} onChange={event => void saveSync(event.target.value, data.interval_minutes)}>
+          <option value="manual">{t('syncManual')}</option><option value="pull">{t('syncPull')}</option><option value="push">{t('syncPush')}</option><option value="both">{t('syncBoth')}</option>
+        </select>} />
+        {mode !== 'manual' && <SettingRow label={t('interval')} control={<select value={data.interval_minutes} disabled={busy} onChange={event => void saveSync(mode, Number(event.target.value))}>
           {[...new Set([5, 15, 30, 60, 120, 240, data.interval_minutes])].sort((a, b) => a - b).map(minutes => <option key={minutes} value={minutes}>{minutes}</option>)}
         </select>} />}
         <div className="setting-row"><span><strong>{t('lastSynced')}</strong><small>{data.last_sync ? time(data.last_sync) : t('never')}</small></span><Button className="button" type="button" disabled={busy} onClick={() => void work(async () => {
-          setResult(await api<PullResult>('/github/pull', { method: 'POST' }))
+          setResult(await api<SyncResult>('/github/sync', { method: 'POST' }))
           refresh()
-        })}><CloudDownload size={17} aria-hidden="true" />{t('pull')}</Button></div>
+        })}><CloudDownload size={17} aria-hidden="true" />{t(mode === 'manual' ? 'pull' : 'syncNow')}</Button></div>
         {data.error && <p className="setting-feedback" role="status">{lang === 'en' ? data.error : t('providerError')}</p>}
         {summary && <Notice close={() => setResult(undefined)}>{summary}</Notice>}
       </section>}

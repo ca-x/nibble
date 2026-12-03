@@ -10,6 +10,8 @@ mod github;
 mod invite;
 mod oauth;
 mod oidc;
+mod plugins;
+mod snippet_sync;
 mod totp;
 mod transport;
 
@@ -78,6 +80,7 @@ pub(crate) struct App {
     db: DatabaseConnection,
     git: Arc<GitStore>,
     github: Arc<Github>,
+    plugins: plugins::Runtime,
     oauth: Arc<oauth::Flows>,
     oidc: Arc<oidc::Flows>,
     writer: Arc<Mutex<()>>,
@@ -94,6 +97,7 @@ impl App {
             config: Arc::new(config),
             db,
             github: Arc::new(Github::new()?),
+            plugins: plugins::Runtime::new(),
             oauth: Arc::default(),
             oidc: Arc::default(),
             writer: Arc::default(),
@@ -158,7 +162,8 @@ async fn serve(app: App) -> Result<()> {
         .await
         .map_err(|error| anyhow::anyhow!("instance setup failed: {error:?}"))?;
     reconcile(&app).await?;
-    let sync = tokio::spawn(github::background(app.clone()));
+    app.plugins.refresh(&app).await?;
+    let plugins = app.plugins.clone();
     let ssh = builtin_ssh::listen(&app).await?;
     let metrics = if app.config.metrics_enabled {
         let metrics = tokio::net::TcpListener::bind((
@@ -216,7 +221,7 @@ async fn serve(app: App) -> Result<()> {
             .with_graceful_shutdown(shutdown())
             .await
     };
-    sync.abort();
+    plugins.shutdown().await?;
     if let Some(ssh) = ssh {
         ssh.abort();
     }
@@ -251,6 +256,7 @@ fn router(app: App) -> Router {
         .merge(invite::routes())
         .merge(oauth::routes())
         .merge(oidc::routes())
+        .merge(plugins::routes())
         .merge(totp::routes())
         .merge(transport::routes())
         .fallback(frontend)

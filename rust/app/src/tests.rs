@@ -13,7 +13,7 @@ use tower::ServiceExt;
 
 use crate::{App, config::Config, db, gists, reconcile, router, transport};
 
-async fn fixture() -> anyhow::Result<(TempDir, App)> {
+pub(super) async fn fixture() -> anyhow::Result<(TempDir, App)> {
     let root = tempfile::tempdir()?;
     let config = root.path().join("config.yml");
     let mut values = serde_yaml::Mapping::new();
@@ -320,6 +320,16 @@ async fn invitation_registration_is_atomic_and_requires_a_usable_code() -> anyho
     .await?
     .json()?;
     let path = format!("{code_path}/{}", unlimited["id"].as_str().unwrap());
+    let listed = request(&router, "GET", code_path, Some(&admin), None).await?;
+    assert_eq!(listed.headers[header::CACHE_CONTROL], "private, no-store");
+    assert!(
+        listed
+            .json()?
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["code"] == unlimited["code"])
+    );
     request(&router, "DELETE", &path, Some(&admin), None)
         .await?
         .check(StatusCode::NO_CONTENT);
@@ -331,6 +341,7 @@ async fn invitation_registration_is_atomic_and_requires_a_usable_code() -> anyho
     let listed = request(&router, "GET", code_path, Some(&admin), None)
         .await?
         .json()?;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
     assert!(
         listed
             .as_array()
@@ -338,6 +349,191 @@ async fn invitation_registration_is_atomic_and_requires_a_usable_code() -> anyho
             .iter()
             .all(|row| row["code"].is_null())
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn profile_renames_atomically_and_named_creation_keeps_old_links() -> anyhow::Result<()> {
+    let (_root, app) = fixture().await?;
+    let router = router(app.clone());
+    let owner = register(&router, "old_owner").await?;
+    register(&router, "taken").await?;
+    let before = request(&router, "GET", "/api/session", Some(&owner), None)
+        .await?
+        .json()?;
+    let before = &before["user"];
+    let settings = "/api/settings/account";
+    request(
+        &router,
+        "PATCH",
+        settings,
+        Some(&owner),
+        Some(json!({"username":"taken", "email":"wrong@example.test", "display_name":"wrong"})),
+    )
+    .await?
+    .check(StatusCode::CONFLICT);
+    let unchanged = request(&router, "GET", "/api/session", Some(&owner), None)
+        .await?
+        .json()?;
+    assert_eq!(&unchanged["user"], before);
+
+    let edit =
+        json!({"visibility":"unlisted", "slug":"Demo-URL", "files":{"main.rs":"fn main() {}\n"}});
+    let created = request(
+        &router,
+        "POST",
+        "/api/gists",
+        Some(&owner),
+        Some(edit.clone()),
+    )
+    .await?;
+    created.check(StatusCode::CREATED);
+    let created = created.json()?;
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(created["named_path"], "/gists/by-name/old_owner/demo-url");
+    assert_eq!(created["title"], "main.rs");
+    let duplicate = request(&router, "POST", "/api/gists", Some(&owner), Some(edit)).await?;
+    duplicate.check(StatusCode::CONFLICT);
+    assert_eq!(db::gist::Entity::find().all(&app.db).await?.len(), 1);
+
+    let after = request(&router, "PATCH", settings, Some(&owner), Some(json!({"username":"New-Owner", "display_name":"Display name", "email":"profile@example.test"}))).await?;
+    after.check(StatusCode::OK);
+    let after = after.json()?;
+    assert_eq!(after["username"], "new-owner");
+    assert_eq!(after["id"], before["id"]);
+    assert_eq!(after["email"], "profile@example.test");
+    for name in ["old_owner", "new-owner"] {
+        let redirect = request(
+            &router,
+            "GET",
+            &format!("/gists/by-name/{name}/demo-url"),
+            None,
+            None,
+        )
+        .await?;
+        redirect.check(StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(redirect.headers[header::LOCATION], format!("/gists/{id}"));
+        request(
+            &router,
+            "GET",
+            &format!("/git/{name}/demo-url.git/info/refs?service=git-upload-pack"),
+            None,
+            None,
+        )
+        .await?
+        .check(StatusCode::OK);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_plugin_catalog_controls_rutis_and_restores_after_restart() -> anyhow::Result<()> {
+    let (root, app) = fixture().await?;
+    let routes = router(app.clone());
+    let admin = register(&routes, "plugin-admin").await?;
+    let member = register(&routes, "plugin-member").await?;
+    let catalog = "/api/admin/plugins";
+    let path = "/api/admin/plugins/github-gist";
+    let status = "/api/github";
+    let config = json!({"action":"configure","enabled":true,"client_id":"sample-client-id"});
+    for (method, uri, payload) in [("GET", catalog, None), ("PUT", path, Some(config.clone()))] {
+        request(&routes, method, uri, Some(&member), payload)
+            .await?
+            .check(StatusCode::FORBIDDEN);
+    }
+    let listed = request(&routes, "GET", catalog, Some(&admin), None)
+        .await?
+        .json()?;
+    assert_eq!(listed[0]["category"], "sync");
+    assert_eq!(listed[0]["version"], "0.1.0");
+    assert_eq!(listed[0]["installed"], false);
+    request(&routes, "PUT", path, Some(&admin), Some(config.clone()))
+        .await?
+        .check(StatusCode::BAD_REQUEST);
+
+    let installed = request(
+        &routes,
+        "PUT",
+        path,
+        Some(&admin),
+        Some(json!({"action":"install"})),
+    )
+    .await?
+    .json()?;
+    assert_eq!(installed["installed"], true);
+    assert!(app.plugins.github().is_none());
+    request(&routes, "PUT", path, Some(&admin), Some(config))
+        .await?
+        .check(StatusCode::OK);
+    assert!(app.plugins.github().is_some());
+    let repeated = request(
+        &routes,
+        "PUT",
+        path,
+        Some(&admin),
+        Some(json!({"action":"install"})),
+    )
+    .await?
+    .json()?;
+    assert_eq!(repeated["enabled"], true);
+    assert_eq!(
+        request(&routes, "GET", status, Some(&member), None)
+            .await?
+            .json()?["enabled"],
+        true
+    );
+    app.plugins.shutdown().await?;
+
+    let restarted = App::new(Config::load(Some(&root.path().join("config.yml")))?).await?;
+    restarted.plugins.refresh(&restarted).await?;
+    assert!(restarted.plugins.github().is_some());
+    let routes = router(restarted.clone());
+    request(
+        &routes,
+        "PUT",
+        path,
+        Some(&admin),
+        Some(json!({"action":"uninstall"})),
+    )
+    .await?
+    .check(StatusCode::OK);
+    assert!(restarted.plugins.github().is_none());
+    let session = request(&routes, "GET", "/api/session", Some(&member), None)
+        .await?
+        .json()?;
+    assert_eq!(session["enabled_plugins"], json!([]));
+    assert_eq!(session["build"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(session["build"]["repository"], env!("CARGO_PKG_REPOSITORY"));
+    request(&routes, "POST", "/api/github/sync", Some(&member), None)
+        .await?
+        .check(StatusCode::BAD_REQUEST);
+    restarted.plugins.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn schema_seven_keeps_existing_pull_preferences() -> anyhow::Result<()> {
+    let (_root, app) = fixture().await?;
+    // Recreate the schema-7 shape with a scheduled pull and no installation record.
+    for statement in [
+        "DROP TABLE github_settings",
+        "ALTER TABLE github_connections DROP COLUMN auto_push",
+        "DELETE FROM nibble_schema_versions",
+        "INSERT INTO nibble_schema_versions (version, applied_at) VALUES (7, '2026-12-03T00:00:00.000Z')",
+        "INSERT INTO github_connections (account_id, github_user_id, username, credential, auto_pull, interval_minutes) VALUES ('old', '1', 'remote', 'fixture', TRUE, 15)",
+    ] {
+        app.db.execute_unprepared(statement).await?;
+    }
+    db::migrate(&app.db).await?;
+    db::migrate(&app.db).await?;
+    let connection = db::github_account::Entity::find_by_id("old")
+        .one(&app.db)
+        .await?
+        .unwrap();
+    assert!(connection.auto_pull);
+    assert!(!connection.auto_push);
+    assert_eq!(connection.interval_minutes, 15);
+    assert!(!crate::github::configured(&app).await?);
     Ok(())
 }
 
