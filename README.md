@@ -23,14 +23,14 @@ The screenshots show `v0.1.0`.
 
 ## Run with Docker
 
-Run the `v0.3.0` image from GitHub Container Registry.
+Run the `v0.3.1` image from GitHub Container Registry.
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.3.0
+  ghcr.io/ca-x/nibble:v0.3.1
 ```
 
 Open `http://localhost:6157`. The first local account becomes the administrator. Remove the `2222` port mapping and set `OG_SSH_GIT_ENABLED=disabled` if you only use Git over HTTP. The `latest` tag tracks the latest stable GitHub release.
@@ -84,7 +84,8 @@ Set options in YAML or with environment variables. For the same key, Nibble chec
 | `admin.username` | `NIBBLE_ADMIN_USERNAME` | Initial administrator username for unattended setup. |
 | `admin.password` | `NIBBLE_ADMIN_PASSWORD` | Initial administrator credential. Set both bootstrap variables together. |
 | `github.device-client-id` | `NIBBLE_GITHUB_DEVICE_CLIENT_ID` | GitHub OAuth App client ID for device authorization. |
-| `custom.name` | `OG_CUSTOM_NAME` | Instance name. |
+| `gitlab.base-url` | `NIBBLE_GITLAB_BASE_URL` | HTTPS root URL for the GitLab Snippets plugin. Defaults to `https://gitlab.com`. |
+| `custom.name` | `OG_CUSTOM_NAME` | Default site name. An administrator can set the visible name and upload a logo under Settings → Administration → Site branding. |
 | `log-level` | `OG_LOG_LEVEL` | `info` |
 
 Nibble accesses SQLite, PostgreSQL, and MySQL through SeaORM. Database URLs use `postgres://user@host/database` or `mysql://user@host/database`. With SQLite the database lives alongside the Git repositories and installation key in the data directory. Use one active Nibble instance per data directory. Back up the database, repositories and key at the same point. Stop writes during the snapshot, or use coordinated snapshots if the database is external.
@@ -104,6 +105,16 @@ The account deletion API, `DELETE /api/settings/account`, requires a signed-in b
 Create a GitHub OAuth App with Device Flow enabled. In **Settings → Plugins → Install plugins**, install **GitHub Gist** under **Sync**. In **Manage**, enter the Client ID, enable the plugin and save. You can also supply the Client ID through deployment configuration. Once enabled, open the **GitHub Gist** tab and confirm the device code on GitHub. The connection uses the `gist` scope. [GitHub OAuth Apps](https://github.com/settings/developers)
 
 Choose manual sync, scheduled pull, scheduled push, or scheduled two-way sync. Scheduled pushes update linked public and unlisted snippets. Use the push action on a snippet to publish it to GitHub for the first time. Nibble reports a conflict when both copies changed since their last sync.
+
+## GitLab Snippets sync
+
+An administrator can install and enable **GitLab Snippets** under **Settings → Plugins**. Connect with a GitLab personal access token that has the `api` scope. For self-managed GitLab, set `gitlab.base-url` in the deployment before connecting. The same page exposes manual sync and scheduled pull, push, or two-way sync.
+
+The plugin imports personal snippets and keeps copies of up to 10 text files per snippet. The first export is available from a public or unlisted snippet's actions. Unlisted exports are private on GitLab. Scheduled pushes update linked snippets only. When GitLab cannot confirm creation, use the remote snippet ID to recover the link from the snippet's actions.
+
+## Share a private snippet
+
+Open the actions menu on a private snippet and choose **Create share link**. Set an expiration or require a password, then copy the link. Visitors see the version captured when you created the link. In **Settings → Share links**, you can copy links again, change their expiration or password, and revoke them.
 
 ## Build from source
 

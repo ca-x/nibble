@@ -23,14 +23,14 @@ Nibble 是自托管的 Git 代码片段库。可以在浏览器或 Git 客户端
 
 ## 用 Docker 运行
 
-从 GitHub Container Registry 拉取并运行 `v0.3.0` 镜像。
+从 GitHub Container Registry 拉取并运行 `v0.3.1` 镜像。
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.3.0
+  ghcr.io/ca-x/nibble:v0.3.1
 ```
 
 打开 `http://localhost:6157`。第一个本地账号会成为管理员。只需要 Git HTTP 时，可以移除 `2222` 端口映射，并设置 `OG_SSH_GIT_ENABLED=disabled`。`latest` 跟随最新的 GitHub 稳定发行版。
@@ -84,7 +84,8 @@ Windows 下运行 `nibble.exe`。默认数据目录为 `~/.nibble`，默认监�
 | `admin.username` | `NIBBLE_ADMIN_USERNAME` | 无人值守初始化时创建的管理员账号。 |
 | `admin.password` | `NIBBLE_ADMIN_PASSWORD` | 初始管理员密码，须与账号变量一起设置。 |
 | `github.device-client-id` | `NIBBLE_GITHUB_DEVICE_CLIENT_ID` | GitHub OAuth App 的 Device Flow Client ID。 |
-| `custom.name` | `OG_CUSTOM_NAME` | 实例名称。 |
+| `gitlab.base-url` | `NIBBLE_GITLAB_BASE_URL` | GitLab Snippets 插件使用的 HTTPS 根地址，默认 `https://gitlab.com`。 |
+| `custom.name` | `OG_CUSTOM_NAME` | 默认站点名称。管理员可在「设置 → 实例管理 → 站点品牌」修改显示名称和上传 Logo。 |
 | `log-level` | `OG_LOG_LEVEL` | `info` |
 
 Nibble 通过 SeaORM 访问 SQLite、PostgreSQL 和 MySQL。数据库 URL 可用 `postgres://user@host/database` 或 `mysql://user@host/database`。使用 SQLite 时，数据库与 Git 仓库和实例密钥一同保存在数据目录。每个数据目录只运行一个 Nibble 实例。备份请保留同一时点的数据库、Git 仓库和实例密钥，快照期间暂停写入。使用外部数据库时可以协调两个存储位置的快照。
@@ -104,6 +105,16 @@ Nibble 通过 SeaORM 访问 SQLite、PostgreSQL 和 MySQL。数据库 URL 可用
 创建 GitHub OAuth App 并启用 Device Flow。在 **设置 → 插件 → 安装插件** 的「同步」分类安装 **GitHub Gist**，再到「管理」填写 Client ID、启用插件并保存。也可通过部署配置提供 Client ID。启用后，在 **GitHub Gist** 标签发起连接并到 GitHub 确认设备码。连接使用 `gist` 权限。 [GitHub OAuth App](https://github.com/settings/developers)
 
 可选择仅手动、定时拉取、定时推送和定时双向同步。定时推送只更新已关联的公开或链接可见片段。首次发布请在片段的操作菜单中选择推送到 GitHub。两边在上次同步后都有修改时，Nibble 会报告冲突。
+
+## GitLab Snippets 同步
+
+管理员在 **设置 → 插件** 安装并启用 **GitLab Snippets**。用户用带 `api` 权限的 GitLab 个人访问令牌连接。接入自托管 GitLab 时，部署方先设置 `gitlab.base-url`。插件支持手动同步、定时拉取、定时推送和定时双向同步。
+
+插件导入个人片段，每个片段最多同步 10 个文本文件。在公开或链接可见片段的操作菜单中发起首次推送。链接可见片段在 GitLab 上设为私密。定时推送只更新已关联的片段。若 GitLab 未确认创建结果，可在片段操作菜单里输入远端片段 ID 恢复关联。
+
+## 分享私密片段
+
+在私密片段的操作菜单里选择「创建分享链接」，可设置有效期和访问密码。收件人打开链接后看到创建分享时的固定版本。在「设置 → 分享链接」可以再次复制链接、修改有效期或密码，以及撤销分享。
 
 ## 从源码构建
 

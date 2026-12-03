@@ -74,6 +74,9 @@ pub(super) async fn rename(
     {
         let name = normalize_rename(proposed)?;
         claim(tx, &name, id).await?;
+        if profile.display_name.as_ref() == profile.username.as_ref() {
+            profile.display_name = Set(String::new());
+        }
         profile.username = Set(name);
     }
     Ok(())

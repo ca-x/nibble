@@ -144,7 +144,12 @@ async fn since_and_starred_lists_match_the_reference() -> anyhow::Result<()> {
     assert_eq!(ids.len(), 2);
     assert!(ids.contains(&public.as_str()));
     assert!(ids.contains(&own_unlisted.as_str()));
+    let hidden = request(&http, "GET", "/api/users/owner/starred", Some(&other), None).await?;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+
+    create_gist(&http, &owner, "public").await?;
     let outside = request(&http, "GET", "/api/users/owner/starred", Some(&other), None).await?;
+    assert_eq!(outside.status, StatusCode::OK);
     assert_eq!(outside.json()[0]["id"], public);
     assert_eq!(outside.headers["x-total"], "1");
     Ok(())

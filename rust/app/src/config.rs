@@ -34,6 +34,7 @@ pub(crate) struct Config {
     pub(crate) oidc_provider: Option<crate::oidc::Provider>,
     pub(crate) oauth_providers: Vec<crate::oauth::Provider>,
     pub(crate) github_client_id: Option<String>,
+    pub(crate) gitlab_base_url: Url,
     pub(crate) log_level: String,
     pub(crate) sqlite_journal: String,
     pub(crate) metrics_enabled: bool,
@@ -115,6 +116,9 @@ impl Config {
             oauth_providers: crate::oauth::providers(value)?,
             github_client_id: value("github.device-client-id")
                 .or_else(|| value("github.client-key")),
+            gitlab_base_url: crate::gitlab::deployment_url(
+                &value("gitlab.base-url").unwrap_or_else(|| "https://gitlab.com".into()),
+            )?,
             log_level: value("log-level").unwrap_or_else(|| "info".into()),
             sqlite_journal,
             metrics_enabled: parsed(value("metrics.enabled"), "metrics.enabled", false)?,

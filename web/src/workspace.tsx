@@ -4,15 +4,17 @@ import { Archive, ArrowLeft, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRigh
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, RefObject } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, archiveUrl, gistApi } from './api'
+import { api, archiveUrl, gistApi, preferredName } from './api'
 import { EmbedDialog } from './embed'
-import type { Comment, Gist, GistInput, GistListing, GistSummary, GitHubStatus, Revision, RevisionDiff, Scope, Session } from './api'
+import { GitLabLinkDialog } from './gitlab-settings'
+import type { Comment, Gist, GistInput, GistListing, GistSummary, GitHubStatus, GitLabLink, GitLabStatus, Revision, RevisionDiff, Scope, Session } from './api'
 import { CodeBlock } from './code-block'
 import { userPath } from './discovery'
 import { BinaryPanel, FilePanel, filePreviewKind, filenameLanguage } from './files'
 import { applyTaskChange } from './markdown-task'
 import type { TaskChange } from './markdown-task'
 import { usePreferences } from './preferences'
+import { CreateShareDialog } from './share-settings'
 import type { Message } from './preferences'
 import { ButtonLink, Avatar, ConfirmDialog, copyText, downloadFile, Empty, ErrorNote, Loading, Notice, useResource, VisibilityLabel } from './ui'
 import type { ConfirmAction } from './ui'
@@ -31,11 +33,12 @@ export function libraryScope(scope: string | null | undefined, session: Session 
 function SnippetRow({ gist, href, selected }: { gist: GistSummary; href: string; selected: boolean }) {
   const { t, date } = usePreferences()
   const language = filenameLanguage(gist.preview_filename)
+  const author = preferredName(gist.owner, gist.owner_display_name)
   return <Link className={`snippet-row${selected ? ' selected' : ''}`} to={href} aria-current={selected ? 'page' : undefined}>
     <div className="snippet-title"><FileCode2 size={17} aria-hidden="true" /><span>{gist.title}</span></div>
-    <p>{gist.description || gist.preview_filename || gist.owner}</p>
+    <p>{gist.description || gist.preview_filename || author}</p>
     <div className="snippet-meta">
-      {language ? <span><i className={`language-dot language-dot--${language.color}`} aria-hidden="true" />{language.name}</span> : <span>{gist.owner}</span>}
+      {language ? <span><i className={`language-dot language-dot--${language.color}`} aria-hidden="true" />{language.name}</span> : <span>{author}</span>}
       <time dateTime={gist.updated_at}>{date(gist.updated_at)}</time>
       {gist.archived && <Archive size={14} aria-label={t('archived')} />}
     </div>
@@ -101,7 +104,7 @@ export function Library({ session }: { session: Session | undefined }) {
           <ChevronDown size={14} aria-hidden="true" />
         </label>}
       </div>
-      {owner && <p className="search-label">{t('ownerSnippets')} {owner}</p>}
+      {owner && list.data && <p className="search-label">{t('ownerSnippets')} {preferredName(owner, listData[0]?.owner_display_name)}</p>}
       {query && <p className="search-label"><Search size={14} aria-hidden="true" /> {query}</p>}
       {list.error != null && <ErrorNote error={list.error} retry={list.refresh} />}
       {list.loading && !list.data && <Loading />}
@@ -152,6 +155,8 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
   const actionInFlight = useRef(false)
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
   const [embed, setEmbed] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
+  const [gitlabRecovery, setGitlabRecovery] = useState(false)
   const more = useRef<HTMLButtonElement>(null)
   const activeTab = useRef<HTMLButtonElement>(null)
   const diffHeading = useRef<HTMLHeadingElement>(null)
@@ -173,6 +178,11 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
   const canPublish = Boolean(owned && !containsBinary && session?.github_device_enabled && gist && gist.visibility !== 'private'
     && Object.keys(gist.files).every(filename => !filename.includes('/')))
   const github = useResource<GitHubStatus>(canPublish ? '/github' : null)
+  const canPublishGitLab = Boolean(owned && session?.gist_write && session.enabled_plugins?.includes('gitlab-snippets')
+    && gist?.revision && !containsBinary && !requestedRevision && !gist.archived && gist.visibility !== 'private' && gist.file_count >= 1 && gist.file_count <= 10)
+  const gitlab = useResource<GitLabStatus>(canPublishGitLab ? '/gitlab' : null)
+  const gitlabConnected = canPublishGitLab && gitlab.data?.enabled && gitlab.data.connected
+  const gitlabLink = useResource<GitLabLink>(gitlabConnected ? `${path}/gitlab` : null)
 
   useEffect(() => {
     if (previousDiff.current === diffRevision) return
@@ -208,6 +218,9 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
     {current.error != null ? <ErrorNote error={current.error} retry={current.refresh} /> : <Loading />}
   </div>
   const canManage = owned || session?.user?.admin
+  const canShare = owned && !requestedRevision && gist.visibility === 'private' && Boolean(gist.revision) && !gist.archived
+    && (!gist.expires_at || Date.parse(gist.expires_at) > Date.now())
+  const ownerName = preferredName(gist.owner, gist.owner_display_name)
   const object = view.data
   const tabs = ([{ name: 'files', icon: FileCode2 }, { name: 'history', icon: History }, { name: 'discussion', icon: MessageSquare }] as const).filter(entry => entry.name !== 'discussion' || session?.comments_enabled !== false)
 
@@ -249,11 +262,28 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
     } })
   }
 
+  function showGitLabLink(url: string, message: Message) {
+    gitlabLink.setData({ url, recovery_required: false })
+    setNotice(message)
+  }
+
+  function pushGitLab() {
+    setConfirm({ title: t('gitlabPushQuestion'), label: t('gitlabPush'), body: t(gist!.visibility === 'public' ? 'gitlabPushPublicHelp' : 'gitlabPushUnlistedHelp'), action: async () => {
+      try {
+        const result = await api<{ url: string }>(`${path}/gitlab/push`, { method: 'POST' })
+        showGitLabLink(result.url, 'gitlabPushed')
+      } catch (failure) {
+        gitlabLink.refresh()
+        throw failure
+      }
+    } })
+  }
+
   return <article className="detail-screen">
     <ButtonLink variant="ghost" className="button subtle mobile-return" to={back}><ArrowLeft size={17} aria-hidden="true" />{t('back')}</ButtonLink>
     <header className="detail-head">
       <div className="detail-main">
-        <div className="detail-owner"><Avatar name={gist.owner} small /> <Link to={userPath(gist.owner)}>{gist.owner}</Link></div>
+        <div className="detail-owner"><Avatar name={ownerName} small /> {gist.owner_profile_visible === false ? <span>{ownerName}</span> : <Link to={userPath(gist.owner)}>{ownerName}</Link>}</div>
         <h1>{gist.title}</h1>
         {gist.description && <p className="detail-description">{gist.description}</p>}
       </div>
@@ -269,6 +299,7 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
           <DropdownMenu.Trigger render={<Button ref={more} shape="square" className="icon-button" aria-label={t('more')} />}><MoreHorizontal size={21} aria-hidden="true" /></DropdownMenu.Trigger>
           <DropdownMenu.Content align="end" className="nibble-dropdown">
             <DropdownMenu.Item onClick={() => void action(async () => { await copyText(link); setNotice('copied') })} icon={<Link2 size={16} aria-hidden="true" />}>{t('share')}</DropdownMenu.Item>
+            {canShare && <DropdownMenu.Item onClick={() => setShareOpen(true)} icon={<Link2 size={16} aria-hidden="true" />}>{t('shareCreate')}</DropdownMenu.Item>}
             {gist.named_path && <DropdownMenu.Item onClick={() => void action(async () => { await copyText(`${location.origin}${gist.named_path}${shareSearch}`); setNotice('copied') })} icon={<Link2 size={16} aria-hidden="true" />}>{t('copyNamedLink')}</DropdownMenu.Item>}
             {gist.clone_url && <DropdownMenu.Item onClick={() => void action(async () => { await copyText(gist.clone_url!); setNotice('copied') })} icon={<Clipboard size={16} aria-hidden="true" />}>{t('clone')}</DropdownMenu.Item>}
             {gist.ssh_url && <DropdownMenu.Item onClick={() => void action(async () => { await copyText(gist.ssh_url!); setNotice('copied') })} icon={<Clipboard size={16} aria-hidden="true" />}>{t('cloneSsh')}</DropdownMenu.Item>}
@@ -283,6 +314,11 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
             {canPublish && (github.data?.connected
               ? <DropdownMenu.Item onClick={pushGitHub} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('push')}</DropdownMenu.Item>
               : !github.loading && <DropdownMenu.LinkItem render={<Link to="/settings/plugins?tab=github-gist" />} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('connect')}</DropdownMenu.LinkItem>)}
+            {canPublishGitLab && (gitlabConnected
+              ? gitlabLink.data?.recovery_required
+                ? <DropdownMenu.Item onClick={() => setGitlabRecovery(true)} icon={<Link2 size={16} aria-hidden="true" />}>{t('gitlabRecover')}</DropdownMenu.Item>
+                : !gitlabLink.loading && <DropdownMenu.Item onClick={pushGitLab} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('gitlabPush')}</DropdownMenu.Item>
+              : !gitlab.loading && gitlab.data?.enabled !== false && <DropdownMenu.LinkItem render={<Link to="/settings/plugins?tab=gitlab-snippets" />} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('gitlabConnect')}</DropdownMenu.LinkItem>)}
             {canManage && !containsBinary && <DropdownMenu.Item onClick={scheduleArchive} icon={<Archive size={16} aria-hidden="true" />}>{t(gist.archived ? 'unarchive' : 'archive')}</DropdownMenu.Item>}
             {canManage && <DropdownMenu.Item variant="danger" onClick={() => setConfirm({ title: t('deleteQuestion'), body: t('deleteHelp'), label: t('delete'), destroy: true, action: async () => {
               await api<void>(path, { method: 'DELETE' })
@@ -296,6 +332,7 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
     <div className="detail-meta">
       <VisibilityLabel visibility={gist.visibility} archived={gist.archived} />
       {gist.github_id && <a className="inline-action" href={`https://gist.github.com/${encodeURIComponent(gist.github_id)}`} target="_blank" rel="noreferrer">{t('github')}<ArrowUpRight size={14} aria-hidden="true" /></a>}
+      {gitlabLink.data?.url && <a className="inline-action" href={gitlabLink.data.url} target="_blank" rel="noreferrer">{t('gitlab')}<ArrowUpRight size={14} aria-hidden="true" /></a>}
       <time dateTime={gist.updated_at} title={time(gist.updated_at)}>{t('updated')} {time(gist.updated_at)}</time>
       {gist.expires_at && <time dateTime={gist.expires_at}>{t('expires')} {time(gist.expires_at)}</time>}
       {gist.fork_of && <Link className="inline-action" to={`/gists/${encodeURIComponent(gist.fork_of)}`}><GitFork size={14} aria-hidden="true" />{t('sourceSnippet')}</Link>}
@@ -308,6 +345,7 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
     </nav>
     <div className="tab-content">
       {notice && <Notice close={() => setNotice(undefined)}>{t(notice)}</Notice>}
+      {gitlabLink.data?.recovery_required && <p className="error-note" role="status">{t('gitlabRecoverPending')}</p>}
       {error != null && <ErrorNote error={error} />}
       {tab === 'history' ? (diffRevision
         ? <RevisionDiffPanel path={`${path}/revisions/${encodeURIComponent(diffRevision)}/diff`} revision={diffRevision} search={search} heading={diffHeading} />
@@ -326,6 +364,8 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
           </>}
     </div>
     <ConfirmDialog confirm={confirm} dismiss={() => setConfirm(null)} restoreFocus={() => more.current?.focus()} />
+    {canShare && <CreateShareDialog path={path} open={shareOpen} dismiss={() => setShareOpen(false)} restoreFocus={() => more.current?.focus()} />}
+    <GitLabLinkDialog path={path} open={Boolean(gitlabConnected && gitlabRecovery)} dismiss={() => setGitlabRecovery(false)} linked={url => showGitLabLink(url, 'gitlabRecovered')} restoreFocus={() => more.current?.focus()} />
     {gist.visibility !== 'private' && <EmbedDialog gist={gist} open={embed} dismiss={() => setEmbed(false)} copied={() => setNotice('copied')} restoreFocus={() => more.current?.focus()} />}
   </article>
 }
@@ -436,10 +476,10 @@ function Discussion({ id, session, archived }: { id: string; session: Session | 
     {error != null && <ErrorNote error={error} />}
     {entries.data?.map(comment => <article className="comment" key={comment.id} id={`comment-${comment.id}`} tabIndex={-1} data-linked={comment.id === linkedComment?.id || undefined}>
       <div className="comment-header">
-        <Avatar name={comment.author} small /><strong>{comment.author}</strong>
+        <Avatar name={preferredName(comment.author, comment.author_display_name)} small /><strong>{preferredName(comment.author, comment.author_display_name)}</strong>
         <Link className="comment-link" to={{ search: location.search, hash: `#comment-${encodeURIComponent(comment.id)}` }}
           aria-current={comment.id === linkedComment?.id ? 'location' : undefined}>
-          <span className="sr-only">{t('commentLink')} · {comment.author} · </span>
+          <span className="sr-only">{t('commentLink')} · {preferredName(comment.author, comment.author_display_name)} · </span>
           <time dateTime={comment.created_at}>{time(comment.created_at)}</time><Link2 size={14} aria-hidden="true" />
         </Link>
       </div>

@@ -206,6 +206,7 @@ pub(super) async fn complete_remote(
     Ok((
         raw.id,
         Snapshot {
+            title: None,
             description: raw.description.unwrap_or_default(),
             public: raw.public,
             files,

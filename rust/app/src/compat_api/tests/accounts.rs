@@ -177,6 +177,7 @@ async fn legacy_names_survive_migration_and_competing_renames() -> anyhow::Resul
     let first = register(&http, "legacy-first").await?;
     let second = register(&http, "legacy-second").await?;
     let id = create_gist(&http, &first, "public").await?;
+    create_gist(&http, &second, "public").await?;
     app.db
         .execute_unprepared("DROP TABLE account_names")
         .await?;

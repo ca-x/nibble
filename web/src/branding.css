@@ -1,0 +1,19 @@
+.site-branding-panel { display: grid; max-inline-size: 36rem; gap: .8rem; }
+.site-brand-preview {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  min-inline-size: 0;
+  padding: .6rem .8rem;
+  border: 1px solid var(--limit);
+  border-radius: var(--radius);
+  background: var(--muted-surface);
+}
+.site-brand-preview img { flex: none; object-fit: contain; }
+.site-brand-preview strong { font-size: 1.125rem; font-weight: 650; overflow-wrap: anywhere; }
+.site-brand-file-name { min-inline-size: 0; overflow-wrap: anywhere; color: var(--muted); }
+.site-branding .site-brand-invalid { color: var(--red); }
+
+@media (max-width: 600px) {
+  .detail-tabs.administration-tabs { flex-wrap: wrap; overflow: visible; }
+}

@@ -16,6 +16,7 @@ use crate::{
 
 pub(super) async fn local_snapshot(app: &App, row: &gist::Model) -> Result<Snapshot> {
     Ok(Snapshot {
+        title: None,
         description: row.description.clone(),
         public: row.visibility == "public",
         files: gists::snapshot(app, row).await?,
@@ -392,7 +393,7 @@ fn due(row: &github_account::Model) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::github::encrypt;
+    use crate::secrets::encrypt;
     use std::collections::BTreeMap;
     use tokio::sync::Mutex;
 
@@ -400,6 +401,7 @@ mod tests {
 
     fn snapshot(content: &str) -> Snapshot {
         Snapshot {
+            title: None,
             description: String::new(),
             public: true,
             files: BTreeMap::from([("test.txt".into(), content.into())]),

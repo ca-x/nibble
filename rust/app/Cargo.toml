@@ -1,11 +1,11 @@
 [package]
 name = "nibble"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
 repository = "https://github.com/ca-x/nibble"
-description = "Self-hosted Git snippets with GitHub Gist sync"
+description = "Self-hosted Git snippets with GitHub and GitLab sync"
 
 [dependencies]
 aes-gcm = "0.10"
@@ -17,6 +17,7 @@ hmac = "0.12"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 httpdate = "1"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-ring"] }
 mime_guess = "2"
 openidconnect = { version = "4.1", default-features = false, features = ["reqwest"] }

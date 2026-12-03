@@ -18,6 +18,9 @@ pub(super) async fn show(
     Path((owner, repo)): Path<(String, String)>,
     request: Request,
 ) -> Response {
+    if crate::shares::is_document_path(request.uri().path()) {
+        return crate::frontend(request).await;
+    }
     if reserved_owner(&owner) {
         return gists::named_http(State(app), Path((owner, repo)), request).await;
     }

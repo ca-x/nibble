@@ -13,7 +13,7 @@ use ldap3::{
     DerefAliases, Ldap, LdapConnAsync, LdapConnSettings, Scope, SearchEntry, SearchOptions,
     ldap_escape,
 };
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
 use url::{Host, Url};
 
 use crate::{
@@ -22,6 +22,8 @@ use crate::{
     error::{Error, Result},
     oauth,
 };
+
+use super::registration::{self, Policy};
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -265,14 +267,13 @@ pub(super) async fn login(app: &App, username: &str, secret: &str) -> Result<Res
     if let Some(user) = linked_user(app, &identity).await? {
         return auth::finish_login(app, user).await;
     }
-    if !auth::registration_open(app).await? {
-        return Err(Error::forbidden());
-    }
     let local_name = auth::normalize_username(username)
         .unwrap_or_else(|_| format!("ldap-{}", &identity.key()[..16]));
-    let tx = app.db.begin().await?;
+    let tx = registration::begin(&app.db).await?;
     let provisioned = async {
-        // Acquire the writer before reading the registration switch in this transaction.
+        if registration::policy(app, &tx).await? != Policy::Open {
+            return Err(Error::forbidden());
+        }
         let user = auth::NewAccount {
             username: &local_name,
             display_name: &username.chars().take(100).collect::<String>(),
@@ -282,9 +283,6 @@ pub(super) async fn login(app: &App, username: &str, secret: &str) -> Result<Res
         }
         .insert(&tx)
         .await?;
-        if !auth::registration_open_on(app, &tx).await? {
-            return Err(Error::forbidden());
-        }
         oauth::insert_link(&tx, &user.id, &identity).await?;
         let session = auth::new_session_on(app, &user, &tx).await?;
         Ok::<_, Error>((session, user))

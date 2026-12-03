@@ -1,4 +1,5 @@
 mod auth;
+mod branding;
 mod builtin_ssh;
 mod compat_api;
 mod config;
@@ -7,10 +8,13 @@ mod error;
 mod gists;
 mod git;
 mod github;
+mod gitlab;
 mod invite;
 mod oauth;
 mod oidc;
 mod plugins;
+mod secrets;
+mod shares;
 mod snippet_sync;
 mod totp;
 mod transport;
@@ -80,9 +84,11 @@ pub(crate) struct App {
     db: DatabaseConnection,
     git: Arc<GitStore>,
     github: Arc<Github>,
+    gitlab: Arc<gitlab::Gitlab>,
     plugins: plugins::Runtime,
     oauth: Arc<oauth::Flows>,
     oidc: Arc<oidc::Flows>,
+    shares: Arc<shares::Checks>,
     writer: Arc<Mutex<()>>,
     account_writer: Arc<Mutex<()>>,
     password_checks: Arc<Semaphore>,
@@ -92,14 +98,17 @@ impl App {
     async fn new(config: Config) -> Result<Self> {
         let db = db::connect(&config).await?;
         let git = GitStore::new(config.data_dir.join("repos"));
+        let gitlab = gitlab::Gitlab::new(config.gitlab_base_url.clone())?;
         Ok(Self {
             git: Arc::new(git),
             config: Arc::new(config),
             db,
             github: Arc::new(Github::new()?),
+            gitlab: Arc::new(gitlab),
             plugins: plugins::Runtime::new(),
             oauth: Arc::default(),
             oidc: Arc::default(),
+            shares: Arc::default(),
             writer: Arc::default(),
             account_writer: Arc::default(),
             password_checks: Arc::new(Semaphore::new(4)),
@@ -250,13 +259,16 @@ fn router(app: App) -> Router {
         .route("/healthcheck", get(health))
         .route("/gists/by-name/{owner}/{repo}", get(gists::named_http))
         .merge(auth::routes())
+        .merge(branding::routes())
         .merge(compat_api::routes())
         .merge(gists::routes())
         .merge(github::routes())
+        .merge(gitlab::routes())
         .merge(invite::routes())
         .merge(oauth::routes())
         .merge(oidc::routes())
         .merge(plugins::routes())
+        .merge(shares::routes())
         .merge(totp::routes())
         .merge(transport::routes())
         .fallback(frontend)
@@ -274,14 +286,20 @@ async fn health(State(app): State<App>) -> StatusCode {
 }
 
 async fn request_policy(State(app): State<App>, request: Request, next: Next) -> Response {
-    let is_api = request.uri().path().starts_with("/api/");
+    let path = request.uri().path();
+    let is_api = path.starts_with("/api/");
+    let share_policy = shares::ResponsePolicy::for_path(path);
+    let forbidden = || {
+        let mut response = error::Error::forbidden().into_response();
+        share_policy.apply(response.headers_mut());
+        response
+    };
     if is_api && !request.method().is_safe() {
         let headers = request.headers();
-        if headers
-            .get("sec-fetch-site")
-            .is_some_and(|value| value == "cross-site")
-        {
-            return error::Error::forbidden().into_response();
+        if headers.get("sec-fetch-site").is_some_and(|value| {
+            value == "cross-site" || (share_policy.is_api() && value == "same-site")
+        }) {
+            return forbidden();
         }
         if let Some(origin) = headers.get(header::ORIGIN) {
             let matching = origin
@@ -302,7 +320,7 @@ async fn request_policy(State(app): State<App>, request: Request, next: Next) ->
                     request_origin.is_some_and(|target| origin.origin() == target.origin())
                 });
             if !matching {
-                return error::Error::forbidden().into_response();
+                return forbidden();
             }
         }
     }
@@ -322,6 +340,7 @@ async fn request_policy(State(app): State<App>, request: Request, next: Next) ->
             HeaderValue::from_static("private, no-store"),
         );
     }
+    share_policy.apply(headers);
     response
 }
 

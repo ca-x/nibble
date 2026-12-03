@@ -2,6 +2,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use sea_orm::TransactionTrait;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -106,6 +107,19 @@ async fn openldap_binds_provisions_once_and_preserves_registration_policy() -> R
         login("bob", credential).await?.status(),
         StatusCode::FORBIDDEN
     );
+    let tx = app.db.begin().await?;
+    registration::set_open(&tx, true).await?;
+    tx.commit().await?;
+    assert_eq!(login("bob", credential).await?.status(), StatusCode::OK);
+
+    let tx = app.db.begin().await?;
+    registration::set_open(&tx, false).await?;
+    tx.commit().await?;
+    assert_eq!(
+        login("collision", credential).await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(!has_identity(&app, &app.db, &local.id).await?);
     let linked = login("alice", credential).await?;
     assert_eq!(linked.status(), StatusCode::OK);
     let linked: Value = serde_json::from_slice(&to_bytes(linked.into_body(), 4096).await?)?;

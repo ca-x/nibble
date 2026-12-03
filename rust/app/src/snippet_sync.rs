@@ -12,6 +12,8 @@ pub(crate) struct Snapshot {
     pub(crate) description: String,
     pub(crate) public: bool,
     pub(crate) files: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
 }
 
 impl Snapshot {
@@ -65,4 +67,26 @@ pub(crate) async fn push_linked(
         ));
     }
     remote.update(credential, id, &current, local).await?.hash()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_support_preserves_existing_github_snapshot_hashes() -> Result<()> {
+        let mut snapshot = Snapshot {
+            description: "Example".into(),
+            public: true,
+            files: BTreeMap::from([("example.txt".into(), "hello\n".into())]),
+            title: None,
+        };
+        let previous = auth::digest(
+            r#"{"description":"Example","public":true,"files":{"example.txt":"hello\n"}}"#,
+        );
+        assert_eq!(snapshot.hash()?, previous);
+        snapshot.title = Some("GitLab title".into());
+        assert_ne!(snapshot.hash()?, previous);
+        Ok(())
+    }
 }

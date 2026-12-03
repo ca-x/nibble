@@ -12,6 +12,7 @@ use crate::{
     App,
     auth::{self, User},
     db::{account, gist, star},
+    gists,
 };
 
 use super::{
@@ -86,12 +87,14 @@ async fn get_user_by_id(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, Api> {
-    require_login(&app, &current(&app, &headers).await?).await?;
+    let viewer = current(&app, &headers).await?;
+    require_login(&app, &viewer).await?;
     let item = account::Entity::find_by_id(&id)
         .one(&app.db)
         .await
         .map_err(internal)?
         .ok_or_else(|| Api::new(StatusCode::NOT_FOUND, "User not found"))?;
+    allow_profile(&app, viewer.as_ref(), &item.id).await?;
     Ok(Json(simple_user(&item)).into_response())
 }
 
@@ -100,8 +103,31 @@ async fn get_user_by_username(
     headers: HeaderMap,
     Path(username): Path<String>,
 ) -> Result<Response, Api> {
-    require_login(&app, &current(&app, &headers).await?).await?;
-    Ok(Json(simple_user(&load_user(&app, &username).await?)).into_response())
+    let viewer = current(&app, &headers).await?;
+    require_login(&app, &viewer).await?;
+    let target = load_profile(&app, viewer.as_ref(), &username).await?;
+    Ok(Json(simple_user(&target)).into_response())
+}
+
+async fn allow_profile(app: &App, viewer: Option<&User>, id: &str) -> Result<(), Api> {
+    if gists::can_show_owner(app, viewer, id)
+        .await
+        .map_err(internal)?
+    {
+        Ok(())
+    } else {
+        Err(Api::new(StatusCode::NOT_FOUND, "User not found"))
+    }
+}
+
+async fn load_profile(
+    app: &App,
+    viewer: Option<&User>,
+    username: &str,
+) -> Result<account::Model, Api> {
+    let target = load_user(app, username).await?;
+    allow_profile(app, viewer, &target.id).await?;
+    Ok(target)
 }
 
 /// Only the named user themselves see past public visibility, matching
@@ -120,7 +146,7 @@ async fn list_user_gists(
 ) -> Result<Response, Api> {
     let viewer = current(&app, &headers).await?;
     require_login(&app, &viewer).await?;
-    let target = load_user(&app, &username).await?;
+    let target = load_profile(&app, viewer.as_ref(), &username).await?;
     let query = gist::Entity::find()
         .filter(visible())
         .filter(gist::Column::OwnerId.eq(&target.id))
@@ -136,7 +162,7 @@ async fn list_user_liked(
 ) -> Result<Response, Api> {
     let viewer = current(&app, &headers).await?;
     require_login(&app, &viewer).await?;
-    let target = load_user(&app, &username).await?;
+    let target = load_profile(&app, viewer.as_ref(), &username).await?;
     let liked = star::Entity::find()
         .select_only()
         .column(star::Column::GistId)
@@ -157,7 +183,7 @@ async fn list_user_forked(
 ) -> Result<Response, Api> {
     let viewer = current(&app, &headers).await?;
     require_login(&app, &viewer).await?;
-    let target = load_user(&app, &username).await?;
+    let target = load_profile(&app, viewer.as_ref(), &username).await?;
     let query = gist::Entity::find()
         .filter(visible())
         .filter(gist::Column::OwnerId.eq(&target.id))

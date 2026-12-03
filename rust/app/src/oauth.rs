@@ -14,7 +14,6 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, SqlErr,
-    TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,6 +23,7 @@ use url::Url;
 
 use crate::{
     App, auth,
+    auth::registration::Policy,
     db::{account, oauth_identity},
     error::{Error, Result},
     invite::VerifiedCode,
@@ -559,12 +559,14 @@ async fn linked_account(app: &App, identity: &Identity) -> Result<Option<auth::U
 }
 
 async fn signup_allowed(app: &App, invite: Option<&VerifiedCode>) -> Result<bool> {
-    if let Some(invite) = invite
-        && invite.available(&app.db).await?
-    {
-        return Ok(true);
+    match auth::registration::policy(app, &app.db).await? {
+        Policy::Open => Ok(true),
+        Policy::InvitationOnly => match invite {
+            Some(invite) => invite.available(&app.db).await,
+            None => Ok(false),
+        },
+        Policy::Closed => Ok(false),
     }
-    auth::registration_open(app).await
 }
 
 async fn start_signup(
@@ -662,14 +664,17 @@ async fn register(
         identity.display_name.trim()
     };
     let display_name: String = display_name.chars().take(100).collect();
-    let tx = app.db.begin().await?;
-    // Redeem before any snapshot reads so competing SQLite writers can wait on the write.
+    let tx = auth::registration::begin(&app.db).await?;
+    let policy = auth::registration::policy(&app, &tx).await?;
+    if policy == Policy::Closed {
+        return Err(Error::forbidden());
+    }
     let invited = if let Some(invite) = &signup.invite {
         invite.redeem(&tx).await?
     } else {
         false
     };
-    if !invited && !auth::registration_open_on(&app, &tx).await? {
+    if !invited && policy == Policy::InvitationOnly {
         return Err(Error::forbidden());
     }
     let user = auth::NewAccount {

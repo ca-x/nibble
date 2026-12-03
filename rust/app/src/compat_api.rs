@@ -38,7 +38,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{
     App,
     auth::{self, User},
-    db::{self, account, comment, gist, star},
+    db::{account, comment, gist, star},
     error::Error,
     gists,
 };
@@ -358,19 +358,12 @@ fn ssh_url(app: &App, base: &str, owner: &str, id: &str) -> String {
 /// The visibility condition shared with `gists::select`: not deleted, published
 /// and not expired.
 fn visible() -> Condition {
-    Condition::all()
-        .add(gist::Column::DeletedAt.is_null())
-        .add(gist::Column::Revision.is_not_null())
-        .add(
-            Condition::any()
-                .add(gist::Column::ExpiresAt.is_null())
-                .add(gist::Column::ExpiresAt.gt(db::now())),
-        )
+    gists::query_visible()
 }
 
 fn public_or_owned(viewer: Option<&str>) -> Condition {
     Condition::any()
-        .add(gist::Column::Visibility.eq("public"))
+        .add(gists::public_listing())
         .add_option(viewer.map(|id| gist::Column::OwnerId.eq(id)))
 }
 
@@ -778,7 +771,7 @@ async fn public_forks(app: &App, base: &str, id: &str) -> Result<Vec<GistSimple>
     let mut rows = gist::Entity::find()
         .filter(visible())
         .filter(gist::Column::ForkOf.eq(id))
-        .filter(gist::Column::Visibility.eq("public"))
+        .filter(gists::public_listing())
         .all(&app.db)
         .await
         .map_err(internal)?;
@@ -889,7 +882,7 @@ async fn list_gists(
         // sees all of their own gists, matching OpenGist's `gist:read` path.
         Some(user) => query = query.filter(gist::Column::OwnerId.eq(&user.id)),
         // Anonymous callers get every public gist, like `/gists/public`.
-        None => query = query.filter(gist::Column::Visibility.eq("public")),
+        None => query = query.filter(gists::public_listing()),
     }
     list_response(&app, &headers, &uri, query).await
 }
@@ -903,7 +896,7 @@ async fn list_public(
     require_login(&app, &user).await?;
     let query = gist::Entity::find()
         .filter(visible())
-        .filter(gist::Column::Visibility.eq("public"));
+        .filter(gists::public_listing());
     list_response(&app, &headers, &uri, query).await
 }
 

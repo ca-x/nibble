@@ -5,7 +5,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, FileCode2, GitFork, Hash, Search,
 import { useEffect, useRef } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { Link, NavLink, useParams, useSearchParams } from 'react-router-dom'
-import { gistApi } from './api'
+import { ApiError, gistApi, preferredName } from './api'
 import type { GistListing, GistSummary } from './api'
 import { usePreferences } from './preferences'
 import { Avatar, ButtonLink, Empty, ErrorNote, Loading, useResource } from './ui'
@@ -27,7 +27,7 @@ const copy = {
   en: {
     all: 'Public snippets', users: 'Users', topics: 'Topics', stars: 'Recently starred', forks: 'Recently forked',
     profile: 'Snippets', userStars: 'Starred', userForks: 'Forks',
-    searchUsers: 'Search usernames', search: 'Search', sort: 'Sort', joined: 'Joined',
+    searchUsers: 'Search names or usernames', search: 'Search', sort: 'Sort', joined: 'Joined',
     nameAsc: 'Username A to Z', nameDesc: 'Username Z to A', joinedDesc: 'Newest accounts', joinedAsc: 'Oldest accounts',
     createdDesc: 'Newest snippets', createdAsc: 'Oldest snippets', updatedDesc: 'Recently updated', updatedAsc: 'Least recently updated',
     noUsers: 'No users found', noTopics: 'No topics found', noGists: 'No snippets found',
@@ -39,7 +39,7 @@ const copy = {
   zh: {
     all: '公开片段', users: '用户', topics: '话题', stars: '最近获收藏', forks: '最近获派生',
     profile: '片段', userStars: '收藏', userForks: '派生',
-    searchUsers: '搜索用户名', search: '搜索', sort: '排序', joined: '加入于',
+    searchUsers: '搜索昵称或用户名', search: '搜索', sort: '排序', joined: '加入于',
     nameAsc: '用户名 A 到 Z', nameDesc: '用户名 Z 到 A', joinedDesc: '最近加入', joinedAsc: '最早加入',
     createdDesc: '最近创建', createdAsc: '最早创建', updatedDesc: '最近更新', updatedAsc: '最早更新',
     noUsers: '未找到用户', noTopics: '未找到话题', noGists: '未找到片段',
@@ -118,10 +118,10 @@ function DirectoryNav({ label, links }: { label: string; links: Array<{ to: stri
 }
 
 function Identity({ user }: { user: UserIdentity }) {
-  const displayName = user.display_name.trim()
-  return <><Avatar name={user.username} /><span className="discovery-label">
-    <strong>{displayName || user.username}</strong>
-    {displayName && displayName !== user.username && <span className="discovery-secondary">@{user.username}</span>}
+  const displayName = preferredName(user.username, user.display_name)
+  return <><Avatar name={displayName} /><span className="discovery-label">
+    <strong>{displayName}</strong>
+    {displayName !== user.username && <span className="discovery-secondary">@{user.username}</span>}
   </span></>
 }
 
@@ -187,6 +187,7 @@ function SnippetItem({ gist }: { gist: GistSummary }) {
   const { date, t, lang } = usePreferences()
   const count = (value: number) => value.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en')
   const path = `/gists/${encodeURIComponent(gist.id)}`
+  const owner = preferredName(gist.owner, gist.owner_display_name)
   return <article className="discovery-gist">
     <div className="discovery-identity">
       <FileCode2 size={17} aria-hidden="true" />
@@ -194,7 +195,7 @@ function SnippetItem({ gist }: { gist: GistSummary }) {
     </div>
     {gist.description && <p>{gist.description}</p>}
     <div className="discovery-meta">
-      <Link to={userPath(gist.owner)}>{gist.owner}</Link>
+      {gist.owner_profile_visible === false ? <span>{owner}</span> : <Link to={userPath(gist.owner)}>{owner}</Link>}
       <time dateTime={gist.updated_at}>{date(gist.updated_at)}</time>
       {gist.archived && <span>{t('archived')}</span>}
       <Link to={`${path}/stars`} aria-label={`${t('stargazers')} (${count(gist.stars)})`}><Star size={15} aria-hidden="true" />{count(gist.stars)}</Link>
@@ -256,24 +257,26 @@ export function UserDiscovery() {
   const { username, section } = useParams()
   const profile = useResource<UserProfile>(username ? `/discovery/users/${encodeURIComponent(username)}` : null)
   const active = section === 'stars' || section === 'forks' ? section : 'profile'
-  if (!username) return <Empty icon={<Users size={23} />} title={t('notFound')} />
+  if (!username || (profile.error instanceof ApiError && profile.error.status === 404)) return <Empty icon={<Users size={23} />} title={t('notFound')} />
+  if (profile.error != null) return <ErrorNote error={profile.error} retry={profile.refresh} />
   const user = profile.data
+  if (!user) return <Loading />
+  const displayName = preferredName(user.username, user.display_name)
   const label = active === 'stars' ? text.userStars : active === 'forks' ? text.userForks : text.profile
   return <div className="discovery-screen page-width">
     <header className="discovery-profile">
-      <Avatar name={username} />
+      <Avatar name={displayName} />
       <div>
-        <h1>{user?.display_name.trim() || username}</h1>
-        <p className="discovery-secondary">@{user?.username ?? username}{user && <> · <time dateTime={user.created_at}>{text.joined} {date(user.created_at)}</time></>}</p>
+        <h1>{displayName}</h1>
+        <p className="discovery-secondary">@{user.username} · <time dateTime={user.created_at}>{text.joined} {date(user.created_at)}</time></p>
       </div>
     </header>
-    <DirectoryNav label={username} links={[
-      { to: userPath(username), label: text.profile, count: user?.gist_count },
-      { to: userPath(username, 'stars'), label: text.userStars, count: user?.stars_count },
-      { to: userPath(username, 'forks'), label: text.userForks, count: user?.forks_count },
+    <DirectoryNav label={displayName} links={[
+      { to: userPath(user.username), label: text.profile, count: user.gist_count },
+      { to: userPath(user.username, 'stars'), label: text.userStars, count: user.stars_count },
+      { to: userPath(user.username, 'forks'), label: text.userForks, count: user.forks_count },
     ]} />
-    {profile.error != null ? <ErrorNote error={profile.error} retry={profile.refresh} /> : user
-      ? <SnippetFeed scope={active} username={user.username} title={label} /> : <Loading />}
+    <SnippetFeed scope={active} username={user.username} title={label} />
   </div>
 }
 

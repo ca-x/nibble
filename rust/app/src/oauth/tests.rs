@@ -19,7 +19,10 @@ use openidconnect::{
     PrivateSigningKey, StandardClaims, SubjectIdentifier,
     core::{CoreEdDsaPrivateSigningKey, CoreIdToken, CoreIdTokenClaims, CoreJwsSigningAlgorithm},
 };
-use sea_orm::{ActiveModelTrait, ConnectionTrait, DbBackend, EntityTrait, PaginatorTrait, Set};
+use sea_orm::{
+    ActiveModelTrait, ConnectionTrait, DbBackend, EntityTrait, PaginatorTrait, Set,
+    TransactionTrait,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -144,6 +147,7 @@ async fn app(root: &Path, provider: &MockProvider) -> anyhow::Result<App> {
             "data-dir": root,
             "external-url": EXTERNAL_URL,
             "ssh.git-enabled": "disabled",
+            "disable-signup": true,
             "gitea.client-key": "test-client",
             "gitea.secret": "test-client-key",
             "gitea.url": provider.origin,
@@ -342,7 +346,6 @@ async fn oauth_invitation_authorizes_only_verified_first_registration() -> anyho
     let app = app(root.path(), &provider).await?;
     let router = router(app.clone());
     let admin = provision_admin(&router).await?;
-    set_signup(&router, &admin, false).await?;
 
     let denied = oauth_callback(&router, 101, None).await?;
     denied.check(StatusCode::SEE_OTHER);
@@ -419,6 +422,7 @@ async fn oauth_invitation_authorizes_only_verified_first_registration() -> anyho
     duplicate.check(StatusCode::CONFLICT);
     assert_eq!(duplicate.cookie("nibble_session"), None);
 
+    set_signup(&router, &admin, false).await?;
     for invitation in [None, Some(unused_code.as_str()), Some(code.as_str())] {
         let linked = oauth_callback(&router, 101, invitation).await?;
         linked.check(StatusCode::SEE_OTHER);
@@ -445,22 +449,73 @@ async fn oauth_invitation_authorizes_only_verified_first_registration() -> anyho
 }
 
 #[tokio::test]
-async fn oauth_rechecks_policy_and_invitation_on_form_and_registration() -> anyhow::Result<()> {
+async fn oauth_final_registration_waits_for_override_to_commit() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let provider = MockProvider::start().await?;
+    let first = app(root.path(), &provider).await?;
+    let second = app(root.path(), &provider).await?;
+    let first_router = router(first.clone());
+    let second_router = router(second);
+    let admin = provision_admin(&first_router).await?;
+    set_signup(&first_router, &admin, true).await?;
+    let (id, code) = invite(&first_router, &admin).await?;
+    let public = oauth_callback(&second_router, 201, None).await?;
+    let invited = oauth_callback(&second_router, 202, Some(&code)).await?;
+    let public_pending = pending_signup(&public);
+    let invited_pending = pending_signup(&invited);
+    send(&second_router, "GET", REGISTER, Some(invited_pending), None)
+        .await?
+        .check(StatusCode::OK);
+
+    let tx = first.db.begin().await?;
+    crate::auth::registration::set_open(&tx, false).await?;
+    let submission = confirm(&second_router, Some(invited_pending), "invited-account");
+    tokio::pin!(submission);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut submission)
+            .await
+            .is_err()
+    );
+    tx.commit().await?;
+    let denied = submission.await?;
+    denied.check(StatusCode::FORBIDDEN);
+    assert_eq!(denied.cookie("nibble_session"), None);
+    send(&second_router, "GET", REGISTER, Some(invited_pending), None)
+        .await?
+        .check(StatusCode::FORBIDDEN);
+    confirm(&second_router, Some(public_pending), "public-account")
+        .await?
+        .check(StatusCode::FORBIDDEN);
+    let denied = oauth_callback(&second_router, 203, Some(&code)).await?;
+    denied.check(StatusCode::SEE_OTHER);
+    assert_eq!(
+        denied.headers[header::LOCATION],
+        "/signin?oauth=signup-unavailable"
+    );
+    assert_eq!(denied.cookie("nibble_oauth_signup"), None);
+    assert_eq!(uses(&first, &id).await?, 0);
+    assert_eq!(db::account::Entity::find().count(&first.db).await?, 1);
+    assert_eq!(
+        db::oauth_identity::Entity::find().count(&first.db).await?,
+        0
+    );
+    assert_eq!(db::session::Entity::find().count(&first.db).await?, 1);
+
+    set_signup(&first_router, &admin, true).await?;
+    confirm(&second_router, Some(invited_pending), "invited-account")
+        .await?
+        .check(StatusCode::OK);
+    assert_eq!(uses(&first, &id).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn oauth_rechecks_invitation_on_form_and_registration() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let provider = MockProvider::start().await?;
     let app = app(root.path(), &provider).await?;
     let router = router(app.clone());
     let admin = provision_admin(&router).await?;
-    let accepted = oauth_callback(&router, 201, None).await?;
-    let pending = pending_signup(&accepted);
-    send(&router, "GET", REGISTER, Some(pending), None)
-        .await?
-        .check(StatusCode::OK);
-    set_signup(&router, &admin, false).await?;
-    confirm(&router, Some(pending), "policy-closed")
-        .await?
-        .check(StatusCode::FORBIDDEN);
-
     for (remote, invalidate) in [(202, "expired"), (203, "exhausted"), (204, "revoked")] {
         let (id, code) = invite(&router, &admin).await?;
         let accepted = oauth_callback(&router, remote, Some(&code)).await?;
@@ -511,7 +566,6 @@ async fn oauth_registration_rolls_back_account_identity_and_invitation_on_sessio
     let app = app(root.path(), &provider).await?;
     let router = router(app.clone());
     let admin = provision_admin(&router).await?;
-    set_signup(&router, &admin, false).await?;
     let (id, code) = invite(&router, &admin).await?;
     let accepted = oauth_callback(&router, 301, Some(&code)).await?;
     let pending = pending_signup(&accepted);
@@ -559,7 +613,6 @@ async fn oauth_last_invitation_use_has_one_winner_across_app_instances() -> anyh
     let first_router = router(first.clone());
     let second_router = router(second);
     let admin = provision_admin(&first_router).await?;
-    set_signup(&first_router, &admin, false).await?;
     let (id, code) = invite(&first_router, &admin).await?;
     let a = oauth_callback(&first_router, 401, Some(&code)).await?;
     let b = oauth_callback(&second_router, 402, Some(&code)).await?;
@@ -683,7 +736,6 @@ async fn oidc_invitation_preserves_pkce_nonce_and_linked_sign_in() -> anyhow::Re
     let app = app(root.path(), &provider).await?;
     let router = router(app.clone());
     let admin = provision_admin(&router).await?;
-    set_signup(&router, &admin, false).await?;
 
     let denied = oidc_callback(&router, None, OidcAttempt::Valid).await?;
     denied.check(StatusCode::SEE_OTHER);
@@ -706,10 +758,17 @@ async fn oidc_invitation_preserves_pkce_nonce_and_linked_sign_in() -> anyhow::Re
         profile.json(),
         json!({"username": "oidc-user", "email": "oidc@example.test"})
     );
+    set_signup(&router, &admin, false).await?;
+    confirm(&router, Some(pending), "oidc-confirmed")
+        .await?
+        .check(StatusCode::FORBIDDEN);
+    assert_eq!(uses(&app, &id).await?, 0);
+    set_signup(&router, &admin, true).await?;
     let registered = confirm(&router, Some(pending), "oidc-confirmed").await?;
     registered.check(StatusCode::OK);
     assert_eq!(uses(&app, &id).await?, 1);
 
+    set_signup(&router, &admin, false).await?;
     let linked = oidc_callback(&router, None, OidcAttempt::Valid).await?;
     linked.check(StatusCode::SEE_OTHER);
     assert_eq!(linked.headers[header::LOCATION], "/");

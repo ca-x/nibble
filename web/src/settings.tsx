@@ -5,11 +5,12 @@ import { ArrowLeft, ArrowUpRight, Check, ChevronRight, CloudDownload, Code2, Cop
 import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { Navigate, NavLink, useNavigate, useParams } from 'react-router-dom'
-import { api, ApiError } from './api'
-import type { BuildInfo, DeviceCode, DeviceStatus, GitHubStatus, Session, SshKey, SyncResult, Token, TokenScope, User } from './api'
+import { api, ApiError, preferredName } from './api'
+import type { DeviceCode, DeviceStatus, GitHubStatus, Session, SshKey, SyncResult, Token, TokenScope, User } from './api'
 import { usePreferences } from './preferences'
 import { Administration } from './administration'
 import { PluginSettings } from './plugins'
+import { ShareSettings } from './share-settings'
 import { PasskeySettings } from './auth/passkeys'
 import { AuthenticatorSettings } from './totp'
 import type { Language, Theme } from './preferences'
@@ -22,6 +23,7 @@ const settingsPages = [
   { name: 'security', href: 'security', icon: ShieldCheck },
   { name: 'sshKeys', href: 'ssh-keys', icon: Code2 },
   { name: 'tokens', href: 'tokens', icon: KeyRound },
+  { name: 'shareLinks', href: 'shares', icon: Link2 },
   { name: 'plugins', href: 'plugins', icon: Link2 },
   { name: 'administration', href: 'administration', icon: ShieldCheck },
   { name: 'about', href: 'about', icon: Info },
@@ -47,10 +49,11 @@ export function Settings({ session, onUser, refresh }: { session: Session | unde
   if (section.name === 'administration' && !user?.admin) return <Navigate to="/settings/profile" replace />
   if (section.name === 'plugins' && !hasPlugins) return <Navigate to="/settings/profile" replace />
   const pane = section.name === 'administration' ? <Administration session={session} refresh={refresh} />
-    : section.name === 'about' ? <About build={session?.build} />
+    : section.name === 'about' ? <About session={session} />
     : section.name === 'appearance' ? <Appearance />
     : section.name === 'plugins' && user ? <PluginSettings enabled={session?.enabled_plugins ?? []} admin={user.admin} refresh={refresh} github={<GitHubSettings />} />
-      : section.name === 'tokens' ? <Credentials kind="tokens" />
+      : section.name === 'shareLinks' ? <ShareSettings />
+        : section.name === 'tokens' ? <Credentials kind="tokens" />
         : section.name === 'sshKeys' ? <Credentials kind="ssh-keys" />
           : section.name === 'security' ? <Security /> : user && <Profile key={user.id} user={user} onUser={onUser} />
 
@@ -59,7 +62,7 @@ export function Settings({ session, onUser, refresh }: { session: Session | unde
       <aside className="settings-nav">
         <ButtonLink variant="ghost" className="button subtle settings-back" to="/"><ArrowLeft size={17} aria-hidden="true" />{t('back')}</ButtonLink>
         <h1 id="settings-title">{t('settings')}</h1>
-        {user && <div className="account-preview"><Avatar name={user.username} /><span><strong>{user.display_name || user.username}</strong><small>{t(user.admin ? 'admin' : 'currentUser')}</small></span></div>}
+        {user && <div className="account-preview"><Avatar name={preferredName(user.username, user.display_name)} /><span><strong>{preferredName(user.username, user.display_name)}</strong><small>{t(user.admin ? 'admin' : 'currentUser')}</small></span></div>}
         <nav aria-label={t('settings')} className="settings-links">
           {accessible.map(({ href, name, icon: Icon }) => <NavLink key={href} to={`/settings/${href}`}><Icon size={17} aria-hidden="true" /><span>{t(name)}</span><ChevronRight size={16} aria-hidden="true" /></NavLink>)}
         </nav>
@@ -72,12 +75,13 @@ export function Settings({ session, onUser, refresh }: { session: Session | unde
   </section>
 }
 
-function About({ build }: { build?: BuildInfo }) {
+function About({ session }: { session?: Session }) {
   const { t } = usePreferences()
+  const build = session?.build
   return <>
     <h2>{t('about')}</h2>
     <section className="setting-group" aria-labelledby="about-name">
-      <div className="about-identity"><img src="/nibble.png" alt="" width={64} height={64} /><h3 id="about-name">Nibble</h3></div>
+      <div className="about-identity"><img src={session?.instance_logo || '/nibble.png'} alt="" width={64} height={64} /><h3 id="about-name">{session?.instance_name || 'Nibble'}</h3></div>
       {build && <dl className="about-details">
         <div className="setting-row"><dt>{t('version')}</dt><dd><code>{build.version}</code></dd></div>
         <div className="setting-row"><dt>{t('sourceRepository')}</dt><dd><a href={build.repository} target="_blank" rel="noreferrer">{build.repository.replace(/^https:\/\//, '')}<ArrowUpRight size={15} aria-hidden="true" /></a></dd></div>
@@ -125,7 +129,7 @@ function Profile({ user, onUser }: { user: User; onUser: (user: User) => void })
   const { t } = usePreferences()
   const [username, setUsername] = useState(user.username)
   const [email, setEmail] = useState(user.email ?? '')
-  const [name, setName] = useState(user.display_name || user.username)
+  const [name, setName] = useState(user.display_name ?? '')
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<unknown>()
@@ -135,15 +139,16 @@ function Profile({ user, onUser }: { user: User; onUser: (user: User) => void })
     setError(undefined)
     setSaved(false)
     try {
-      const changed = await api<User>('/settings/account', { method: 'PATCH', body: { username: username === user.username ? undefined : username, email, display_name: name } })
+      const changed = await api<User>('/settings/account', { method: 'PATCH', body: { username: username === user.username ? undefined : username, email, display_name: name.trim() === (user.display_name ?? '') ? undefined : name } })
       setUsername(changed.username)
+      setName(changed.display_name ?? '')
       onUser(changed)
       setSaved(true)
     } catch (failure) { setError(failure) } finally { setSaving(false) }
   }
   return <><h2>{t('profile')}</h2><form className="setting-group setting-form" onSubmit={event => void save(event)}>
     <label className="field"><span>{t('username')}</span><Input value={username} onChange={event => { setUsername(event.target.value); setError(undefined); setSaved(false) }} autoComplete="username" required spellCheck={false} pattern={username.toLowerCase() === user.username ? undefined : '[a-zA-Z0-9][a-zA-Z0-9\\-]{1,23}'} aria-describedby="profile-username-help" /><small id="profile-username-help">{t('renameHelp')}</small></label>
-    <label className="field"><span>{t('displayName')}</span><Input value={name} onChange={event => setName(event.target.value)} autoComplete="nickname" required maxLength={100} /></label>
+    <label className="field"><span>{t('displayName')}</span><Input value={name} onChange={event => setName(event.target.value)} autoComplete="nickname" maxLength={100} aria-describedby="profile-nickname-help" /><small id="profile-nickname-help">{t('nicknameHelp')}</small></label>
     <label className="field"><span>{t('email')}</span><Input type="email" value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" /></label>
     {error instanceof ApiError && error.status === 409 ? <p className="error-note" role="alert">{t('usernameTaken')}</p> : error != null && <ErrorNote error={error} />}
     {saved && <Notice close={() => setSaved(false)}>{t('saved')}</Notice>}

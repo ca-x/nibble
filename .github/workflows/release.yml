@@ -119,20 +119,19 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
-  image:
-    needs: [check, version]
+  image-check:
+    needs: version
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 10
+    outputs:
+      exists: ${{ steps.image.outputs.exists }}
     permissions:
       contents: read
-      packages: write
+      packages: read
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: docker/setup-qemu-action@v4
-        with:
-          platforms: arm64
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -146,43 +145,133 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
           REVISION: ${{ needs.version.outputs.revision }}
         run: scripts/verify-image.sh inspect
-      - name: Build and smoke-test the Linux image
-        if: steps.image.outputs.exists != 'true'
+
+  image-build:
+    needs: [check, version, image-check]
+    if: needs.image-check.outputs.exists == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/ca-x/nibble
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and push the native image by digest
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: linux/amd64
-          load: true
-          tags: nibble:smoke
-          cache-from: type=gha,scope=nibble-container
-          cache-to: type=gha,mode=max,scope=nibble-container
-      - name: Exercise initialization and persistence
-        if: steps.image.outputs.exists != 'true'
-        run: scripts/test-container.sh nibble:smoke
-      - name: Publish the versioned multi-platform image
-        if: steps.image.outputs.exists != 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ghcr.io/ca-x/nibble:${{ needs.version.outputs.tag }}
-          annotations: |
-            index:org.opencontainers.image.revision=${{ needs.version.outputs.revision }}
-            index:org.opencontainers.image.version=${{ needs.version.outputs.tag }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=ghcr.io/ca-x/nibble,oci-mediatypes=true,push-by-digest=true,name-canonical=true,push=true
+          attests: type=provenance,mode=max
           labels: |
             org.opencontainers.image.source=https://github.com/ca-x/nibble
             org.opencontainers.image.revision=${{ needs.version.outputs.revision }}
             org.opencontainers.image.version=${{ needs.version.outputs.tag }}
             org.opencontainers.image.licenses=Apache-2.0
-          cache-from: type=gha,scope=nibble-container
-          cache-to: type=gha,mode=max,scope=nibble-container
-      - name: Verify image platforms and tag identity
+          cache-from: |
+            type=gha,scope=nibble-container-${{ matrix.arch }}
+            type=gha,scope=nibble-container
+          cache-to: type=gha,mode=max,scope=nibble-container-${{ matrix.arch }}
+      - name: Exercise initialization and persistence on the native runner
+        shell: bash
         env:
-          IMAGE: ghcr.io/ca-x/nibble
-          TAG: ${{ needs.version.outputs.tag }}
-          REVISION: ${{ needs.version.outputs.revision }}
-        run: scripts/verify-image.sh required
+          ARCH: ${{ matrix.arch }}
+          INDEX_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$INDEX_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          manifest_digest=$(docker buildx imagetools inspect --raw "$IMAGE@$INDEX_DIGEST" |
+            jq -er --arg arch "$ARCH" '
+              [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest] |
+              select(length == 1) | .[0] | select(test("^sha256:[0-9a-f]{64}$"))
+            ')
+          docker pull "$IMAGE@$manifest_digest"
+          scripts/test-container.sh "$IMAGE@$manifest_digest"
+          mkdir -p image-digests
+          jq -n --arg index "$INDEX_DIGEST" --arg manifest "$manifest_digest" \
+            '{index: $index, manifest: $manifest}' >"image-digests/$ARCH.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: image-digests/${{ matrix.arch }}.json
+          if-no-files-found: error
+          overwrite: true
+
+  image:
+    needs: [check, version, image-check, image-build]
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.version.result == 'success' &&
+      needs.image-check.result == 'success' &&
+      (needs.image-build.result == 'success' ||
+      (needs.image-build.result == 'skipped' && needs.image-check.outputs.exists == 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/ca-x/nibble
+      TAG: ${{ needs.version.outputs.tag }}
+      REVISION: ${{ needs.version.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Recheck the version tag before publishing
+        id: image
+        env:
+          MODE: ${{ needs.image-check.outputs.exists == 'true' && 'required' || 'inspect' }}
+        run: scripts/verify-image.sh "$MODE"
+      - uses: actions/download-artifact@v8
+        if: steps.image.outputs.exists == 'false'
+        with:
+          pattern: image-digest-*
+          merge-multiple: true
+          path: image-digests
+      - name: Publish the multi-platform image from the tested digests
+        if: steps.image.outputs.exists == 'false'
+        shell: bash
+        run: |
+          read_digest() {
+            jq -er --arg field "$2" '.[$field] | select(test("^sha256:[0-9a-f]{64}$"))' "image-digests/$1.json"
+          }
+          amd64_index=$(read_digest amd64 index)
+          arm64_index=$(read_digest arm64 index)
+          AMD64_MANIFEST=$(read_digest amd64 manifest)
+          ARM64_MANIFEST=$(read_digest arm64 manifest)
+          export AMD64_MANIFEST ARM64_MANIFEST
+          sources=(
+            --annotation "index:org.opencontainers.image.revision=$REVISION"
+            --annotation "index:org.opencontainers.image.version=$TAG"
+            "$IMAGE@$amd64_index" "$IMAGE@$arm64_index"
+          )
+          docker buildx imagetools create --dry-run "${sources[@]}" | scripts/verify-image.sh staged
+          docker buildx imagetools create --tag "$IMAGE:$TAG" "${sources[@]}"
+          scripts/verify-image.sh required
 
   release:
     needs: [binaries, image, version]

@@ -7,18 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aes_gcm::{
-    Aes256Gcm, KeyInit, Nonce,
-    aead::{Aead, Payload},
-};
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::{RngCore, rngs::OsRng};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,6 +25,7 @@ use crate::{
     db::{self, github_account, github_link, github_push},
     error::{Error, Result},
     gists::{self, Gist},
+    secrets::{decrypt, encrypt},
     snippet_sync,
 };
 
@@ -344,38 +339,9 @@ async fn poll(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>>
     Ok(poll_json("connected", interval))
 }
 
-fn encrypt(key: &[u8; 32], owner: &str, token: &str) -> Result<String> {
-    let cipher = Aes256Gcm::new(key.into());
-    let mut nonce = [0_u8; 12];
-    OsRng.fill_bytes(&mut nonce);
-    let body = cipher
-        .encrypt(
-            Nonce::from_slice(&nonce),
-            Payload {
-                msg: token.as_bytes(),
-                aad: owner.as_bytes(),
-            },
-        )
-        .map_err(|_| anyhow::anyhow!("encrypting GitHub credential"))?;
-    Ok(URL_SAFE_NO_PAD.encode([nonce.as_slice(), &body].concat()))
-}
-
 fn token(app: &App, row: &github_account::Model) -> Result<String> {
-    let body = URL_SAFE_NO_PAD.decode(&row.credential)?;
-    let (nonce, ciphertext) = body
-        .split_at_checked(12)
-        .ok_or_else(|| anyhow::anyhow!("missing GitHub credential nonce"))?;
-    let cipher = Aes256Gcm::new((&app.config.key).into());
-    let plaintext = cipher
-        .decrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: ciphertext,
-                aad: row.account_id.as_bytes(),
-            },
-        )
-        .map_err(|_| Error::conflict("Reconnect GitHub to restore access to this account"))?;
-    Ok(String::from_utf8(plaintext)?)
+    decrypt(&app.config.key, &row.account_id, &row.credential)
+        .map_err(|_| Error::conflict("Reconnect GitHub to restore access to this account"))
 }
 
 #[derive(Deserialize)]
@@ -547,41 +513,4 @@ async fn push(
     }
     tx.commit().await?;
     Ok(Json(gists::full(&app, &headers, Some(&user), row).await?))
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn github_tokens_are_bound_to_the_local_account() -> anyhow::Result<()> {
-        let key = [56_u8; 32];
-        let token = "a credential that should never be returned";
-        let encrypted = encrypt(&key, "account-one", token)
-            .map_err(|_| anyhow::anyhow!("encryption failed"))?;
-        let raw = URL_SAFE_NO_PAD.decode(encrypted)?;
-        let (nonce, data) = raw.split_at(12);
-        let cipher = Aes256Gcm::new((&key).into());
-        assert!(
-            cipher
-                .decrypt(
-                    Nonce::from_slice(nonce),
-                    Payload {
-                        msg: data,
-                        aad: b"account-two"
-                    }
-                )
-                .is_err()
-        );
-        let roundtrip = cipher
-            .decrypt(
-                Nonce::from_slice(nonce),
-                Payload {
-                    msg: data,
-                    aad: b"account-one",
-                },
-            )
-            .map_err(|_| anyhow::anyhow!("decryption failed"))?;
-        assert_eq!(roundtrip, token.as_bytes());
-        Ok(())
-    }
 }

@@ -35,6 +35,7 @@ const SESSION_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub(crate) mod ldap;
 pub(crate) mod names;
 pub(crate) mod passkey;
+pub(crate) mod registration;
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct User {
@@ -116,21 +117,25 @@ struct Registration {
 }
 
 async fn session_state(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {
+    let branding = crate::branding::current(&app).await?;
     let user = current(&app, &headers).await?;
     let gist_write = user
         .as_ref()
         .is_some_and(|user| user.allow("write").is_ok());
     let github_enabled = crate::github::enabled(&app).await?;
+    let registration_policy = registration::policy(&app, &app.db).await?;
     Ok(Json(json!({
         "user": user,
         "gist_write": gist_write,
-        "registration_open": registration_open(&app).await?,
+        "registration_open": registration_policy == registration::Policy::Open,
+        "registration_policy": registration_policy,
         "require_login": gists_policy(&app).await?,
         "github_device_enabled": github_enabled,
-        "enabled_plugins": if github_enabled { &[crate::plugins::GITHUB_GIST.id][..] } else { &[] },
+        "enabled_plugins": crate::plugins::enabled(&app, github_enabled).await?,
         "comments_enabled": app.config.comments_enabled,
         "upload_enabled": app.config.upload_enabled,
-        "instance_name": app.config.instance_name,
+        "instance_name": branding.name(&app),
+        "instance_logo": branding.logo_url(),
         "build": {
             "version": env!("CARGO_PKG_VERSION"),
             "repository": env!("CARGO_PKG_REPOSITORY"),
@@ -145,17 +150,6 @@ pub(crate) async fn gists_policy(app: &App) -> Result<bool> {
         .one(&app.db)
         .await?
         .map_or(app.config.require_login, |setting| setting.value))
-}
-
-pub(crate) async fn registration_open(app: &App) -> Result<bool> {
-    registration_open_on(app, &app.db).await
-}
-
-pub(crate) async fn registration_open_on(app: &App, db: &impl ConnectionTrait) -> Result<bool> {
-    Ok(db::setting::Entity::find_by_id("registration_open")
-        .one(db)
-        .await?
-        .map_or(app.config.registration_open, |setting| setting.value))
 }
 
 pub(crate) fn normalize_username(value: &str) -> Result<String> {
@@ -303,13 +297,19 @@ async fn register(State(app): State<App>, Json(input): Json<Registration>) -> Re
     let hash = hash(input.credentials.password).await?;
     drop(slot);
     let _guard = app.account_writer.lock().await;
-    let tx = app.db.begin().await?;
+    let tx = registration::begin(&app.db).await?;
+    let initial = account::Entity::find().count(&tx).await? == 0;
+    if !initial {
+        match registration::policy(&app, &tx).await? {
+            registration::Policy::Closed => return Err(Error::forbidden()),
+            registration::Policy::InvitationOnly if input.invite.is_none() => {
+                return Err(Error::forbidden());
+            }
+            _ => {}
+        }
+    }
     if let Some(code) = &input.invite {
         crate::invite::consume(&app, &tx, code).await?;
-    }
-    let initial = account::Entity::find().count(&tx).await? == 0;
-    if input.invite.is_none() && !initial && !registration_open_on(&app, &tx).await? {
-        return Err(Error::forbidden());
     }
     let user = NewAccount::local(&input.credentials.username, hash, initial)
         .insert(&tx)
@@ -506,11 +506,16 @@ async fn lazycat_user(app: &App, headers: &HeaderMap) -> Result<Option<User>> {
         return Ok(Some(user));
     }
     let _guard = app.account_writer.lock().await;
-    if let Some(user) = user_by_id(app, &id).await? {
-        return Ok(Some(user));
+    let tx = registration::begin(&app.db).await?;
+    if let Some(user) = account::Entity::find_by_id(&id).one(&tx).await? {
+        tx.rollback().await?;
+        return Ok(Some(user.into()));
     }
-    let admin = account::Entity::find().count(&app.db).await? == 0;
-    let tx = app.db.begin().await?;
+    let admin = account::Entity::find().count(&tx).await? == 0;
+    if !admin && registration::policy(app, &tx).await? == registration::Policy::Closed {
+        tx.rollback().await?;
+        return Ok(None);
+    }
     let user = NewAccount {
         username: &format!("lzc-{}", &identity[..20]),
         display_name: "LazyCat",
@@ -621,14 +626,13 @@ async fn update_account(
     } else {
         None
     };
-    let display_name = if let Some(name) = input.display_name {
-        if name.trim().is_empty() || name.len() > 100 {
-            return Err(Error::bad("Use 1–100 bytes for the display name"));
-        }
-        Some(name.trim().to_owned())
-    } else {
-        None
-    };
+    let display_name = input.display_name.map(|name| name.trim().to_owned());
+    if display_name
+        .as_ref()
+        .is_some_and(|name| name.chars().count() > 100 || name.chars().any(char::is_control))
+    {
+        return Err(Error::bad("Use up to 100 characters for the display name"));
+    }
     let credential = if let Some(secret) = input.password {
         let existing = account::Entity::find_by_id(&user.id)
             .one(&app.db)
@@ -756,6 +760,8 @@ async fn erase_account(app: &App, id: &str) -> Result<()> {
         .exec(&tx)
         .await?;
     github_account::Entity::delete_by_id(id).exec(&tx).await?;
+    crate::gitlab::erase_account(&tx, id).await?;
+    crate::shares::erase_account(&tx, id).await?;
     comment::Entity::delete_many()
         .filter(comment::Column::AccountId.eq(id))
         .exec(&tx)

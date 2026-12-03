@@ -12,7 +12,7 @@ use axum::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    Set, TransactionTrait,
+    QuerySelect, QueryTrait, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -116,6 +116,8 @@ pub(crate) struct Summary {
     visibility: String,
     topics: Vec<String>,
     owner: String,
+    owner_display_name: String,
+    owner_profile_visible: bool,
     updated_at: String,
     created_at: String,
     archived: bool,
@@ -354,7 +356,7 @@ async fn active_row(app: &App, id: &str, user: Option<&User>) -> Result<gist::Mo
     Ok(row)
 }
 
-fn query_visible() -> Condition {
+pub(crate) fn query_visible() -> Condition {
     Condition::all()
         .add(gist::Column::DeletedAt.is_null())
         .add(gist::Column::Revision.is_not_null())
@@ -363,6 +365,41 @@ fn query_visible() -> Condition {
                 .add(gist::Column::ExpiresAt.is_null())
                 .add(gist::Column::ExpiresAt.gt(db::now())),
         )
+}
+
+pub(crate) fn public_listing() -> Condition {
+    Condition::all()
+        .add(gist::Column::Visibility.eq("public"))
+        .add(gist::Column::Archived.eq(false))
+}
+
+pub(crate) fn public_owners() -> sea_orm::sea_query::SelectStatement {
+    gist::Entity::find()
+        .select_only()
+        .column(gist::Column::OwnerId)
+        .filter(query_visible())
+        .filter(public_listing())
+        .into_query()
+}
+
+pub(crate) async fn can_show_owner(
+    app: &App,
+    viewer: Option<&User>,
+    owner_id: &str,
+) -> std::result::Result<bool, sea_orm::DbErr> {
+    if viewer.is_some_and(|user| user.id == owner_id || user.admin) {
+        return Ok(true);
+    }
+    gist::Entity::find()
+        .filter(gist::Column::OwnerId.eq(owner_id))
+        .filter(query_visible())
+        .filter(public_listing())
+        .select_only()
+        .column(gist::Column::Id)
+        .into_tuple::<String>()
+        .one(&app.db)
+        .await
+        .map(|row| row.is_some())
 }
 
 fn origin(app: &App, headers: &HeaderMap) -> String {
@@ -385,11 +422,13 @@ async fn summary(
     user: Option<&User>,
     row: gist::Model,
 ) -> Result<Summary> {
-    let owner = account::Entity::find_by_id(&row.owner_id)
+    let account = account::Entity::find_by_id(&row.owner_id)
         .one(&app.db)
         .await?
-        .ok_or_else(Error::missing)?
-        .username;
+        .ok_or_else(Error::missing)?;
+    let owner = account.username;
+    let owner_profile_visible = (row.visibility == "public" && !row.archived)
+        || can_show_owner(app, user, &row.owner_id).await?;
     let stars = star::Entity::find()
         .filter(star::Column::GistId.eq(&row.id))
         .count(&app.db)
@@ -397,7 +436,7 @@ async fn summary(
     let forks = gist::Entity::find()
         .filter(query_visible())
         .filter(gist::Column::ForkOf.eq(&row.id))
-        .filter(gist::Column::Visibility.eq("public"))
+        .filter(public_listing())
         .count(&app.db)
         .await?;
     let (starred, github_id) = match user {
@@ -445,6 +484,8 @@ async fn summary(
         visibility: row.visibility,
         topics: serde_json::from_value(row.topics)?,
         owner,
+        owner_display_name: account.display_name,
+        owner_profile_visible,
         updated_at: row.updated_at,
         created_at: row.created_at,
         archived: row.archived,
@@ -544,7 +585,7 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
     let topic = query.topic.map(|topic| topic.trim().to_lowercase());
     let mut rows = gist::Entity::find().filter(query_visible());
     match scope {
-        "public" => rows = rows.filter(gist::Column::Visibility.eq("public")),
+        "public" => rows = rows.filter(public_listing()),
         "topics" if topic.as_ref().is_some_and(|topic| !topic.is_empty()) => {
             rows = rows.filter(discovery::listed(user.as_ref()));
         }
@@ -573,6 +614,9 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
         let account = auth::names::resolve(&app.db, &owner)
             .await?
             .ok_or_else(Error::missing)?;
+        if !can_show_owner(app, user.as_ref(), &account.id).await? {
+            return Err(Error::missing());
+        }
         rows = rows.filter(gist::Column::OwnerId.eq(account.id));
     }
     let search = query.query.unwrap_or_default().to_lowercase();
@@ -1348,7 +1392,7 @@ async fn forks(
     let rows = gist::Entity::find()
         .filter(query_visible())
         .filter(gist::Column::ForkOf.eq(id))
-        .filter(gist::Column::Visibility.eq("public"))
+        .filter(public_listing())
         .all(&app.db)
         .await?;
     let mut response = Vec::with_capacity(rows.len());
@@ -1368,19 +1412,24 @@ struct Comment {
     id: String,
     body: String,
     author: String,
+    author_display_name: String,
     created_at: String,
     updated_at: String,
 }
 
 async fn present_comment(app: &App, comment: comment::Model) -> Result<Comment> {
-    let author = account::Entity::find_by_id(&comment.account_id)
+    let (author, author_display_name) = account::Entity::find_by_id(&comment.account_id)
         .one(&app.db)
         .await?
-        .map_or_else(|| "Deleted account".into(), |user| user.username);
+        .map_or_else(
+            || ("Deleted account".into(), String::new()),
+            |user| (user.username, user.display_name),
+        );
     Ok(Comment {
         id: comment.id,
         body: comment.body,
         author,
+        author_display_name,
         updated_at: comment
             .updated_at
             .unwrap_or_else(|| comment.created_at.clone()),
@@ -1574,7 +1623,7 @@ async fn admin(app: &App, headers: &HeaderMap) -> Result<User> {
 
 #[derive(Deserialize)]
 struct Registration {
-    open: bool,
+    open: Option<bool>,
     require_login: Option<bool>,
 }
 
@@ -1585,29 +1634,29 @@ async fn registration(
 ) -> Result<Json<Value>> {
     admin(&app, &headers).await?;
     let tx = app.db.begin().await?;
-    for (key, value) in [
-        ("registration_open", Some(registration.open)),
-        ("require_login", registration.require_login),
-    ] {
-        if let Some(value) = value {
-            let active = db::setting::ActiveModel {
-                key: Set(key.into()),
-                value: Set(value),
-            };
-            db::setting::Entity::insert(active)
-                .on_conflict(
-                    sea_orm::sea_query::OnConflict::column(db::setting::Column::Key)
-                        .update_column(db::setting::Column::Value)
-                        .to_owned(),
-                )
-                .exec(&tx)
-                .await?;
-        }
+    if let Some(open) = registration.open {
+        auth::registration::set_open(&tx, open).await?;
     }
+    if let Some(value) = registration.require_login {
+        db::setting::Entity::insert(db::setting::ActiveModel {
+            key: Set("require_login".into()),
+            value: Set(value),
+        })
+        .on_conflict(
+            sea_orm::sea_query::OnConflict::column(db::setting::Column::Key)
+                .update_column(db::setting::Column::Value)
+                .to_owned(),
+        )
+        .exec_without_returning(&tx)
+        .await?;
+    }
+    let policy = auth::registration::policy(&app, &tx).await?;
     tx.commit().await?;
-    Ok(Json(
-        json!({"registration_open": registration.open, "require_login": registration.require_login}),
-    ))
+    Ok(Json(json!({
+        "registration_open": policy == auth::registration::Policy::Open,
+        "registration_policy": policy,
+        "require_login": registration.require_login,
+    })))
 }
 
 async fn users(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec<User>>> {

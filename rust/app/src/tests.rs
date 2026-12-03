@@ -13,6 +13,8 @@ use tower::ServiceExt;
 
 use crate::{App, config::Config, db, gists, reconcile, router, transport};
 
+mod identity_brand;
+
 pub(super) async fn fixture() -> anyhow::Result<(TempDir, App)> {
     let root = tempfile::tempdir()?;
     let config = root.path().join("config.yml");
@@ -109,7 +111,16 @@ fn gist(visibility: &str, title: &str, source: &str) -> Value {
 async fn user_discovery_accepts_an_explicit_page_with_filters() -> anyhow::Result<()> {
     let (_root, app) = fixture().await?;
     let router = router(app);
-    register(&router, "page-owner").await?;
+    let owner = register(&router, "page-owner").await?;
+    request(
+        &router,
+        "POST",
+        "/api/gists",
+        Some(&owner),
+        Some(gist("public", "Owner's snippet", "fn main() {}\n")),
+    )
+    .await?
+    .check(StatusCode::CREATED);
 
     for (page, expected_count) in [(1, 1), (2, 0)] {
         let reply = request(
@@ -216,6 +227,162 @@ async fn session_reports_gist_write_for_the_current_scope() -> anyhow::Result<()
 }
 
 #[tokio::test]
+async fn administrator_registration_override_takes_precedence_across_instances()
+-> anyhow::Result<()> {
+    let (root, app) = fixture().await?;
+    let first = router(app.clone());
+    let mut config = Config::load(Some(&root.path().join("config.yml")))?;
+    config.registration_open = false;
+    let second = router(App::new(config).await?);
+    let admin = register(&second, "admin").await?;
+    let member = register(&first, "member").await?;
+    let settings = "/api/admin/registration";
+    let registration = "/api/auth/register";
+    let invitations = "/api/admin/invitations";
+    let code = request(
+        &first,
+        "POST",
+        invitations,
+        Some(&admin),
+        Some(json!({"max_uses": 1})),
+    )
+    .await?;
+    code.check(StatusCode::CREATED);
+    let invite = code.json()?;
+    let invited = json!({"username": "invited", "password": "fixture-passphrase-only", "invite": invite["code"]});
+
+    let defaults = request(
+        &second,
+        "PUT",
+        settings,
+        Some(&admin),
+        Some(json!({"require_login": false})),
+    )
+    .await?;
+    defaults.check(StatusCode::OK);
+    assert_eq!(defaults.json()?["registration_policy"], "invitation_only");
+    request(
+        &first,
+        "PUT",
+        settings,
+        Some(&member),
+        Some(json!({"open": false})),
+    )
+    .await?
+    .check(StatusCode::FORBIDDEN);
+    request(
+        &first,
+        "PUT",
+        settings,
+        Some(&admin),
+        Some(json!({"open": false})),
+    )
+    .await?
+    .check(StatusCode::OK);
+    let denied = request(&second, "POST", registration, None, Some(invited.clone())).await?;
+    denied.check(StatusCode::FORBIDDEN);
+    assert!(denied.cookie.is_none());
+    let state = request(&second, "GET", "/api/session", None, None)
+        .await?
+        .json()?;
+    assert_eq!(state["registration_policy"], "closed");
+    assert_eq!(state["registration_open"], false);
+    let rows = request(&second, "GET", invitations, Some(&admin), None)
+        .await?
+        .json()?;
+    assert_eq!(rows[0]["id"], invite["id"]);
+    assert_eq!(rows[0]["uses"], 0);
+
+    let login = request(
+        &second,
+        "POST",
+        "/api/auth/login",
+        None,
+        Some(json!({"username": "member", "password": "fixture-passphrase-only"})),
+    )
+    .await?;
+    login.check(StatusCode::OK);
+    assert!(login.cookie.is_some());
+    request(
+        &second,
+        "PUT",
+        settings,
+        Some(&admin),
+        Some(json!({"require_login": true})),
+    )
+    .await?
+    .check(StatusCode::OK);
+    let state = request(&first, "GET", "/api/session", None, None)
+        .await?
+        .json()?;
+    assert_eq!(state["registration_policy"], "closed");
+    assert_eq!(state["require_login"], true);
+
+    request(
+        &first,
+        "PUT",
+        settings,
+        Some(&admin),
+        Some(json!({"open": true})),
+    )
+    .await?
+    .check(StatusCode::OK);
+    let mut config = Config::load(Some(&root.path().join("config.yml")))?;
+    config.registration_open = false;
+    let restarted = router(App::new(config).await?);
+    register(&restarted, "public-account").await?;
+    request(&restarted, "POST", registration, None, Some(invited))
+        .await?
+        .check(StatusCode::OK);
+    let rows = request(&first, "GET", invitations, Some(&admin), None)
+        .await?
+        .json()?;
+    assert_eq!(rows[0]["uses"], 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn registration_override_controls_new_gateway_accounts() -> anyhow::Result<()> {
+    let (root, _) = fixture().await?;
+    let mut config = Config::load(Some(&root.path().join("config.yml")))?;
+    config.registration_open = false;
+    let gateway_key = "test gateway credential";
+    config.lazycat_trust_key = Some(gateway_key.into());
+    let router = router(App::new(config).await?);
+    let admin = register(&router, "admin").await?;
+    let gateway_session = |uid: &str| {
+        router.clone().oneshot(
+            Request::get("/api/session")
+                .header("x-nibble-lazycat-token", gateway_key)
+                .header("x-nibble-lazycat-uid", uid)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+
+    let linked: Value = serde_json::from_slice(
+        &to_bytes(gateway_session("existing").await?.into_body(), 8192).await?,
+    )?;
+    assert!(linked["user"]["id"].as_str().is_some());
+    request(
+        &router,
+        "PUT",
+        "/api/admin/registration",
+        Some(&admin),
+        Some(json!({"open": false})),
+    )
+    .await?
+    .check(StatusCode::OK);
+    for (uid, user) in [("existing", &linked["user"]), ("new", &Value::Null)] {
+        let response = gateway_session(uid).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let state: Value = serde_json::from_slice(&to_bytes(response.into_body(), 8192).await?)?;
+        assert_eq!(&state["user"], user);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn invitation_registration_is_atomic_and_requires_a_usable_code() -> anyhow::Result<()> {
     let (_root, app) = fixture().await?;
     let router = router(app.clone());
@@ -226,15 +393,16 @@ async fn invitation_registration_is_atomic_and_requires_a_usable_code() -> anyho
     request(&router, "GET", code_path, Some(&member), None)
         .await?
         .check(StatusCode::FORBIDDEN);
-    request(
-        &router,
-        "PUT",
-        "/api/admin/registration",
-        Some(&admin),
-        Some(json!({"open":false})),
-    )
-    .await?
-    .check(StatusCode::OK);
+    db::setting::Entity::insert(db::setting::ActiveModel {
+        key: Set("registration_open".into()),
+        value: Set(false),
+    })
+    .exec(&app.db)
+    .await?;
+    let session = request(&router, "GET", "/api/session", None, None)
+        .await?
+        .json()?;
+    assert_eq!(session["registration_policy"], "invitation_only");
 
     let credentials =
         |username: &str| json!({"username": username, "password": "fixture-passphrase-only"});

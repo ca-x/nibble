@@ -304,7 +304,7 @@ pub(crate) async fn create_table<E: EntityTrait>(db: &DatabaseConnection, entity
 }
 
 pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
-    const VERSION: i32 = 8;
+    const VERSION: i32 = 9;
     create_table(db, schema_version::Entity).await?;
     let installed = schema_version::Entity::find()
         .order_by_desc(schema_version::Column::Version)
@@ -352,6 +352,11 @@ pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
     }
     if installed < 8 {
         crate::github::migrate(db).await?;
+    }
+    if installed < 9 {
+        crate::branding::migrate(db).await?;
+        crate::gitlab::migrate(db).await?;
+        crate::shares::migrate(db).await?;
     }
     schema_version::Entity::insert(schema_version::ActiveModel {
         version: Set(VERSION),

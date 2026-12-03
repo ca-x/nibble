@@ -7,8 +7,9 @@ use axum::{
     routing::get,
 };
 use sea_orm::{
-    ColumnTrait, Condition, EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, QueryTrait, sea_query::LikeExpr,
+    ColumnTrait, Condition, EntityTrait, FromQueryResult, JoinType, PaginatorTrait, QueryFilter,
+    QueryOrder, QuerySelect, QueryTrait,
+    sea_query::{Alias, Expr, Func, LikeExpr},
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +20,9 @@ use crate::{
     error::{Error, Result},
 };
 
-use super::{Summary, active_row, query_visible, summary};
+use super::{
+    Summary, active_row, can_show_owner, public_listing, public_owners, query_visible, summary,
+};
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -42,7 +45,7 @@ pub(super) async fn viewer(app: &App, headers: &HeaderMap) -> Result<Option<User
 
 /// Limit discoverable rows to public snippets and snippets owned by the viewer.
 pub(super) fn listed(user: Option<&User>) -> Condition {
-    let mut condition = Condition::any().add(gist::Column::Visibility.eq("public"));
+    let mut condition = Condition::any().add(public_listing());
     if let Some(user) = user {
         condition = condition.add(gist::Column::OwnerId.eq(&user.id));
     }
@@ -67,7 +70,7 @@ pub(super) async fn feed(
 ) -> Result<Condition> {
     let base = Condition::all().add(listed(user));
     let owner = match username {
-        Some(username) => Some(find_account(app, username).await?.id),
+        Some(username) => Some(find_account(app, username, user).await?.id),
         None => None,
     };
     Ok(match (scope, owner.as_deref()) {
@@ -115,17 +118,11 @@ struct UserPage {
     total: u64,
 }
 
-#[derive(Serialize)]
+#[derive(FromQueryResult, Serialize)]
 struct UserCard {
     username: String,
     display_name: String,
     created_at: String,
-    gist_count: u64,
-}
-
-#[derive(FromQueryResult)]
-struct OwnerCount {
-    owner_id: String,
     gist_count: i64,
 }
 
@@ -135,16 +132,51 @@ async fn users(
     Query(query): Query<UsersQuery>,
 ) -> Result<Json<UserPage>> {
     const PER_PAGE: u64 = 10;
-    let user = viewer(&app, &headers).await?;
+    const GIST_COUNT: &str = "gist_count";
+    viewer(&app, &headers).await?;
     let term = query.q.trim().to_lowercase();
-    let mut accounts = account::Entity::find();
+    let owner_stats = Alias::new("owner_stats");
+    let snippets = gist::Entity::find()
+        .select_only()
+        .column(gist::Column::OwnerId)
+        .column_as(gist::Column::Id.count(), GIST_COUNT)
+        .filter(query_visible())
+        .filter(public_listing())
+        .group_by(gist::Column::OwnerId);
+    let mut accounts = account::Entity::find()
+        .select_only()
+        .columns([
+            account::Column::Username,
+            account::Column::DisplayName,
+            account::Column::CreatedAt,
+        ])
+        .expr_as(
+            Expr::col((owner_stats.clone(), Alias::new(GIST_COUNT))),
+            GIST_COUNT,
+        );
+    QueryTrait::query(&mut accounts).join_subquery(
+        JoinType::InnerJoin,
+        snippets.into_query(),
+        owner_stats.clone(),
+        Expr::col((account::Entity, account::Column::Id))
+            .equals((owner_stats, gist::Column::OwnerId)),
+    );
     if !term.is_empty() {
         let escaped = term
             .replace('!', "!!")
             .replace('%', "!%")
             .replace('_', "!_");
+        let pattern = || LikeExpr::new(format!("%{escaped}%")).escape('!');
         accounts = accounts.filter(
-            account::Column::Username.like(LikeExpr::new(format!("%{escaped}%")).escape('!')),
+            Condition::any()
+                .add(account::Column::Username.like(pattern()))
+                .add(
+                    Expr::expr(Func::lower(Expr::col((
+                        account::Entity,
+                        account::Column::DisplayName,
+                    ))))
+                    .like(pattern()),
+                ),
         );
     }
     let sort = if query.sort == "joined" {
@@ -159,53 +191,26 @@ async fn users(
     };
     let pages = accounts
         .order_by_asc(account::Column::Id)
+        .into_model::<UserCard>()
         .paginate(&app.db, PER_PAGE);
     let total = pages.num_items().await?;
     let page = page_index(query.page);
-    if page >= total.div_ceil(PER_PAGE) {
-        return Ok(Json(UserPage {
-            users: Vec::new(),
-            total,
-        }));
-    }
-    let accounts = pages.fetch_page(page).await?;
-    let mut counts: BTreeMap<_, _> = gist::Entity::find()
-        .select_only()
-        .column(gist::Column::OwnerId)
-        .column_as(gist::Column::Id.count(), "gist_count")
-        .filter(query_visible())
-        .filter(listed(user.as_ref()))
-        .filter(gist::Column::OwnerId.is_in(accounts.iter().map(|item| item.id.clone())))
-        .group_by(gist::Column::OwnerId)
-        .into_model::<OwnerCount>()
-        .all(&app.db)
-        .await?
-        .into_iter()
-        .map(|item| (item.owner_id, item.gist_count as u64))
-        .collect();
-    let users = accounts
-        .into_iter()
-        .map(|item| {
-            let count = counts.remove(&item.id).unwrap_or_default();
-            user_card(item, count)
-        })
-        .collect();
+    let users = if page < total.div_ceil(PER_PAGE) {
+        pages.fetch_page(page).await?
+    } else {
+        Vec::new()
+    };
     Ok(Json(UserPage { users, total }))
 }
 
-async fn find_account(app: &App, username: &str) -> Result<account::Model> {
-    auth::names::resolve(&app.db, username)
+async fn find_account(app: &App, username: &str, viewer: Option<&User>) -> Result<account::Model> {
+    let account = auth::names::resolve(&app.db, username)
         .await?
-        .ok_or_else(Error::missing)
-}
-
-fn user_card(item: account::Model, gist_count: u64) -> UserCard {
-    UserCard {
-        username: item.username,
-        display_name: item.display_name,
-        created_at: item.created_at,
-        gist_count,
+        .ok_or_else(Error::missing)?;
+    if !can_show_owner(app, viewer, &account.id).await? {
+        return Err(Error::missing());
     }
+    Ok(account)
 }
 
 #[derive(Serialize)]
@@ -222,7 +227,7 @@ async fn profile(
     Path(username): Path<String>,
 ) -> Result<Json<Profile>> {
     let viewer = viewer(&app, &headers).await?;
-    let account = find_account(&app, &username).await?;
+    let account = find_account(&app, &username, viewer.as_ref()).await?;
     let base = gist::Entity::find()
         .filter(query_visible())
         .filter(listed(viewer.as_ref()));
@@ -237,7 +242,12 @@ async fn profile(
         .count(&app.db)
         .await?;
     Ok(Json(Profile {
-        user: user_card(account, gist_count),
+        user: UserCard {
+            username: account.username,
+            display_name: account.display_name,
+            created_at: account.created_at,
+            gist_count: i64::try_from(gist_count).map_err(anyhow::Error::from)?,
+        },
         stars_count,
         forks_count,
     }))
@@ -318,6 +328,7 @@ async fn stargazers(
         .filter(star::Column::GistId.eq(id));
     let pages = account::Entity::find()
         .filter(account::Column::Id.in_subquery(stars.into_query()))
+        .filter(account::Column::Id.in_subquery(public_owners()))
         .order_by_asc(account::Column::Username)
         .paginate(&app.db, PER_PAGE);
     let total = pages.num_items().await?;

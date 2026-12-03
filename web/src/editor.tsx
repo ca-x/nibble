@@ -11,6 +11,7 @@ import type { Gist, GistInput, Visibility } from './api'
 import { FilePreview, filePreviewKind } from './files'
 import { usePreferences } from './preferences'
 import type { Message } from './preferences'
+import { TopicField } from './topic-field'
 import { ButtonLink, ErrorNote, Loading, useResource } from './ui'
 
 type FileEdit = { name: string; content: string }
@@ -54,7 +55,7 @@ function EditForm({ original, allowUpload, username }: { original?: Gist; allowU
   const [expiryMode, setExpiryMode] = useState(original?.expires_at ? 'custom' : '')
   const [description, setDescription] = useState(original?.description ?? '')
   const [visibility, setVisibility] = useState<Visibility>(original?.visibility ?? 'private')
-  const [topics, setTopics] = useState(original?.topics.join(' ') ?? '')
+  const [topics, setTopics] = useState(original?.topics ?? [])
   const [message, setMessage] = useState('')
   const [expires, setExpires] = useState(() => {
     if (!original?.expires_at) return ''
@@ -70,6 +71,7 @@ function EditForm({ original, allowUpload, username }: { original?: Gist; allowU
   const [uploading, setUploading] = useState(false)
   const [dragging, setDragging] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
+  const topicInput = useRef<HTMLInputElement>(null)
   const back = original ? `/gists/${encodeURIComponent(original.id)}` : '/'
 
   function setFile(id: string, patch: Partial<FileEdit>) {
@@ -112,9 +114,10 @@ function EditForm({ original, allowUpload, username }: { original?: Gist; allowU
     if (new Set(names).size !== names.length) { setLocalError('duplicateFile'); return }
     const expiry = expiryMode === 'custom' ? new Date(expires) : expiryMode ? new Date(Date.now() + Number(expiryMode) * 3_600_000) : undefined
     if (expiry && (!Number.isFinite(expiry.valueOf()) || expiry.valueOf() <= Date.now())) { setLocalError('futureExpiry'); return }
+    const draftTopic = topicInput.current?.value.trim().toLowerCase()
     const body: GistInput = {
       title: title.trim(), description, visibility,
-      topics: [...new Set(topics.split(/[\s,，]+/).map(topic => topic.trim()).filter(Boolean))],
+      topics: draftTopic && !topics.includes(draftTopic) ? [...topics, draftTopic] : topics,
       files: Object.fromEntries(files.map((file, index) => [names[index], file.content])),
       revision: original?.revision, version: original?.version, message: message.trim() || undefined,
       expires_at: expiry?.toISOString(), slug: original ? undefined : slug.trim() || undefined,
@@ -162,7 +165,7 @@ function EditForm({ original, allowUpload, username }: { original?: Gist; allowU
           <label className="field"><span>{t('title')}</span><Input value={title} onChange={event => setTitle(event.target.value)} placeholder={t('titlePlaceholder')} maxLength={original ? 240 : 160} autoComplete="off" /></label>
           {!original && username && <label className="field"><span>{t('customPath')}</span><span className="compose-path"><span>{username}/</span><Input value={slug} onChange={event => setSlug(event.target.value)} placeholder={t('customPathPlaceholder')} maxLength={32} pattern="[a-zA-Z0-9\-]+" autoComplete="off" spellCheck={false} /></span></label>}
           <label className="field"><span>{t('description')}</span><textarea value={description} onChange={event => setDescription(event.target.value)} placeholder={t('descriptionPlaceholder')} maxLength={1000} rows={3} /></label>
-          <label className="field"><span>{t('topics')}</span><Input value={topics} onChange={event => setTopics(event.target.value)} autoComplete="off" placeholder={t('topicHelp')} /></label>
+          <TopicField input={topicInput} topics={topics} setTopics={setTopics} />
           {original ? <>
             <label className="field"><span>{t('visibility')}</span><select value={visibility} onChange={event => setVisibility(event.target.value as Visibility)}>
               {(Object.keys(visibilityOptions) as Visibility[]).map(option => <option key={option} value={option}>{t(option)}</option>)}

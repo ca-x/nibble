@@ -1,6 +1,8 @@
 export type User = { id: string | number; username: string; admin: boolean; email?: string; display_name?: string }
 export type BuildInfo = { version: string; repository: string }
-export type Session = { user: User | null; gist_write: boolean; registration_open: boolean; github_device_enabled: boolean; enabled_plugins?: string[]; upload_enabled?: boolean; comments_enabled?: boolean; instance_name?: string; build?: BuildInfo; require_login?: boolean; oauth_providers?: { name: string; label: string }[] }
+export type RegistrationPolicy = 'open' | 'invitation_only' | 'closed'
+export type Session = { user: User | null; gist_write: boolean; registration_open: boolean; registration_policy: RegistrationPolicy; github_device_enabled: boolean; enabled_plugins?: string[]; upload_enabled?: boolean; comments_enabled?: boolean; instance_name?: string; instance_logo?: string; build?: BuildInfo; require_login?: boolean; oauth_providers?: { name: string; label: string }[] }
+export type SiteBranding = { name: string | null; default_name: string; logo_url: string; revision: string }
 export type Visibility = 'public' | 'unlisted' | 'private'
 export type Scope = 'mine' | 'public' | 'starred' | 'forked'
 
@@ -11,6 +13,8 @@ export type GistSummary = {
   visibility: Visibility
   topics: string[]
   owner: string
+  owner_display_name?: string
+  owner_profile_visible?: boolean
   created_at: string
   updated_at: string
   archived: boolean
@@ -42,7 +46,11 @@ export type GistInput = Pick<Gist, 'title' | 'description' | 'visibility' | 'top
 }
 export type Revision = { sha: string; message: string; author: string; date: string }
 export type RevisionDiff = { sha: string; patch: string; truncated: boolean }
-export type Comment = { id: string | number; body: string; author: string; created_at: string }
+export type Comment = { id: string | number; body: string; author: string; author_display_name?: string; created_at: string }
+
+export function preferredName(username: string, nickname?: string) {
+  return nickname?.trim() || username
+}
 export type GitHubStatus = {
   enabled: boolean
   connected: boolean
@@ -53,10 +61,12 @@ export type GitHubStatus = {
   last_sync: string | null
   error: string | null
 }
+export type GitLabStatus = GitHubStatus & { base_url: string }
+export type GitLabLink = { url: string | null; recovery_required: boolean }
 export type DeviceCode = { user_code: string; verification_uri: string; interval: number; expires_in: number }
 export type DeviceStatus = { status: 'pending' | 'slow_down' | 'connected' | 'expired' | 'denied'; interval: number }
 export type SyncResult = { imported: number; updated: number; pushed: number; conflicts: number; skipped: number }
-export type Plugin = { id: string; category: 'sync' | 'formatting'; version: string; installed: boolean; enabled: boolean; managed: boolean; client_id: string | null }
+export type Plugin = { id: string; category: 'sync' | 'formatting'; version: string; installed: boolean; enabled: boolean; managed: boolean; client_id?: string | null; base_url?: string }
 export type Token = { id: string | number; name: string; created_at: string; token?: string; scope?: TokenScope }
 export type TokenScope = 'read' | 'write' | 'all'
 export type SshKey = { id: string | number; name: string; fingerprint?: string; created_at: string }
