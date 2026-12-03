@@ -10,16 +10,16 @@ use anyhow::{Context as _, ensure};
 use axum::{
     Router,
     extract::{Query, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     response::Response,
     routing::get,
 };
 use openidconnect::{
     AccessTokenHash, AdditionalClaims, AuthType, AuthenticationFlow, AuthorizationCode, Client,
     ClientId, ClientSecret, CsrfToken, EmptyExtraTokenFields, EndpointMaybeSet, EndpointNotSet,
-    EndpointSet, IdTokenFields, IssuerUrl, Nonce, OAuth2TokenResponse as _, PkceCodeChallenge,
-    PkceCodeVerifier, RedirectUrl, Scope, StandardErrorResponse, StandardTokenResponse,
-    UserInfoClaims,
+    EndpointSet, IdTokenClaims, IdTokenFields, IssuerUrl, Nonce, OAuth2TokenResponse as _,
+    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, StandardErrorResponse,
+    StandardTokenResponse, UserInfoClaims, UserInfoError,
     core::{
         CoreAuthDisplay, CoreAuthPrompt, CoreClientAuthMethod, CoreErrorResponseType,
         CoreGenderClaim, CoreJsonWebKey, CoreJweContentEncryptionAlgorithm,
@@ -51,6 +51,9 @@ const MAX_PENDING_FLOWS: usize = 2000;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct ProviderClaims(HashMap<String, serde_json::Value>);
 impl AdditionalClaims for ProviderClaims {}
+
+type TokenClaims = IdTokenClaims<ProviderClaims, CoreGenderClaim>;
+type UserInfo = UserInfoClaims<ProviderClaims, CoreGenderClaim>;
 
 type TokenFields = IdTokenFields<
     ProviderClaims,
@@ -85,6 +88,8 @@ pub(crate) struct Provider {
     issuer: IssuerUrl,
     client_id: ClientId,
     client_secret: Option<ClientSecret>,
+    username_claim: Option<String>,
+    display_name_claim: Option<String>,
     group_claim: Option<String>,
     admin_group: Option<String>,
 }
@@ -123,6 +128,8 @@ pub(crate) fn provider(value: impl Fn(&str) -> Option<String>) -> anyhow::Result
         issuer: IssuerUrl::new(issuer.to_owned())?,
         client_id,
         client_secret,
+        username_claim: value("oidc.username-claim"),
+        display_name_claim: value("oidc.display-name-claim"),
         group_claim: value("oidc.group-claim-name"),
         admin_group: value("oidc.admin-group"),
     }))
@@ -315,31 +322,18 @@ async fn finish(
     if subject.is_empty() || subject.len() > 255 || !subject.is_ascii() {
         return Err(unverified());
     }
-    let info: Option<UserInfoClaims<ProviderClaims, CoreGenderClaim>> =
-        if flow.client.user_info_url().is_some() {
-            Some(
-                flow.client
-                    .user_info(token.access_token().clone(), Some(claims.subject().clone()))
-                    .map_err(|_| unverified())?
-                    .request_async(app.github.oauth_client())
-                    .await
-                    .map_err(|_| unverified())?,
-            )
-        } else {
-            None
-        };
-    let username = info
-        .as_ref()
-        .and_then(|info| info.preferred_username())
-        .or_else(|| claims.preferred_username())
-        .map(|name| name.as_str());
-    let display_name = info
-        .as_ref()
-        .and_then(|info| info.name())
-        .or_else(|| claims.name())
-        .and_then(|names| names.get(None))
-        .map(|name| name.as_str())
-        .or(username);
+    let info: Option<UserInfo> = if flow.client.user_info_url().is_some() {
+        let response = flow
+            .client
+            .user_info(token.access_token().clone(), Some(claims.subject().clone()))
+            .map_err(|_| unverified())?
+            .request_async(app.github.oauth_client())
+            .await;
+        optional_user_info(response)?
+    } else {
+        None
+    };
+    let (username, display_name) = profile_names(provider, info.as_ref(), claims)?;
     let email = info
         .as_ref()
         .and_then(|info| info.email())
@@ -362,8 +356,8 @@ async fn finish(
             oauth::Identity {
                 issuer: claims.issuer().as_str().into(),
                 subject: subject.into(),
-                username: username.unwrap_or_default().into(),
-                display_name: display_name.unwrap_or_default().into(),
+                username,
+                display_name,
                 email: email.unwrap_or_default().into(),
                 promote_admin: is_admin,
             },
@@ -372,6 +366,128 @@ async fn finish(
         .await
 }
 
+fn profile_names(
+    provider: &Provider,
+    info: Option<&UserInfo>,
+    claims: &TokenClaims,
+) -> Result<(String, String)> {
+    let subject = claims.subject().as_str();
+    let info = serde_json::to_value(info)?;
+    let claims = serde_json::to_value(claims)?;
+    // Try each configured or standard claim in verified UserInfo and then in the ID token.
+    let values = |keys: &[Option<&str>]| {
+        keys.iter()
+            .flatten()
+            .flat_map(|key| [info.get(*key), claims.get(*key)])
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != subject)
+            .collect::<Vec<_>>()
+    };
+    let username = values(&[
+        provider.username_claim.as_deref(),
+        Some("preferred_username"),
+    ])
+    .into_iter()
+    .find_map(|value| auth::normalize_username(value).ok())
+    .unwrap_or_default();
+    let display_name = values(&[
+        provider.display_name_claim.as_deref(),
+        Some("name"),
+        Some("nickname"),
+    ])
+    .into_iter()
+    .next()
+    .unwrap_or(&username)
+    .to_owned();
+    Ok((username, display_name))
+}
+
+fn optional_user_info<E: std::error::Error + 'static>(
+    response: std::result::Result<UserInfo, UserInfoError<E>>,
+) -> Result<Option<UserInfo>> {
+    match response {
+        Ok(info) => Ok(Some(info)),
+        // The ID token has already been verified. Some providers grant sign-in without UserInfo.
+        Err(UserInfoError::Response(
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND,
+            _,
+            _,
+        )) => Ok(None),
+        Err(_) => Err(unverified()),
+    }
+}
+
 fn unverified() -> Error {
     Error::upstream("The OpenID Connect provider returned an unverified identity")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openidconnect::ClaimsVerificationError;
+    use serde_json::json;
+    use std::convert::Infallible;
+
+    #[test]
+    fn unavailable_user_info_falls_back_to_verified_token_claims() {
+        for status in [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+        ] {
+            let response = UserInfoError::<Infallible>::Response(status, Vec::new(), String::new());
+            assert!(optional_user_info(Err(response)).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn user_info_subject_mismatch_still_fails_sign_in() {
+        let response = UserInfoError::<Infallible>::ClaimsVerification(
+            ClaimsVerificationError::InvalidSubject("unexpected subject".into()),
+        );
+        assert!(optional_user_info(Err(response)).is_err());
+    }
+
+    #[test]
+    fn profile_claims_fall_back_without_using_the_subject_as_a_name() -> anyhow::Result<()> {
+        let mut provider = provider(|key| match key {
+            "oidc.client-key" => Some("client".into()),
+            "oidc.discovery-url" => {
+                Some("https://oidc.test/.well-known/openid-configuration".into())
+            }
+            _ => None,
+        })?
+        .unwrap();
+        let subject = "opaque-subject-with-a-long-identifier";
+        let token: TokenClaims = serde_json::from_value(json!({
+            "iss": "https://oidc.test", "sub": subject, "aud": ["client"],
+            "iat": 12345, "exp": 12500, "preferred_username": "token-user",
+            "nickname": "昵称", "account_name": "Token-Override"
+        }))?;
+        let info = json!({
+            "sub": subject, "preferred_username": subject, "display_label": "   ",
+            "account_name": "invalid username", "name": subject, "name#zh": "本地化名称"
+        });
+        let info =
+            UserInfo::from_json::<Infallible>(&serde_json::to_vec(&info)?, Some(token.subject()))?;
+
+        assert_eq!(
+            profile_names(&provider, Some(&info), &token).unwrap(),
+            ("token-user".into(), "昵称".into())
+        );
+        provider.username_claim = Some("account_name".into());
+        provider.display_name_claim = Some("display_label".into());
+        assert_eq!(
+            profile_names(&provider, Some(&info), &token).unwrap(),
+            ("token-override".into(), "昵称".into())
+        );
+        provider.display_name_claim = Some("name#zh".into());
+        assert_eq!(
+            profile_names(&provider, Some(&info), &token).unwrap(),
+            ("token-override".into(), "本地化名称".into())
+        );
+        Ok(())
+    }
 }

@@ -69,6 +69,8 @@ Windows 下运行 `nibble.exe`。默认数据目录为 `~/.nibble`，默认监�
 | `oidc.client-key` | `OG_OIDC_CLIENT_KEY` | OpenID Connect 客户端 ID。 |
 | `oidc.secret` | `OG_OIDC_SECRET` | OpenID Connect 提供商要求的客户端密钥。 |
 | `oidc.provider-name` | `OG_OIDC_PROVIDER_NAME` | 登录按钮文案，默认为 `OpenID Connect`。 |
+| `oidc.username-claim` | `NIBBLE_OIDC_USERNAME_CLAIM` | 可选。用于建议本地用户名的 claim，缺省读取 `preferred_username`。 |
+| `oidc.display-name-claim` | `NIBBLE_OIDC_DISPLAY_NAME_CLAIM` | 可选。用于首次注册的显示名 claim，缺省依次读取 `name`、`nickname` 和用户名。 |
 | `oidc.group-claim-name` | `OG_OIDC_GROUP_CLAIM_NAME` | 可选的组声明名称，同时作为请求的 scope。 |
 | `oidc.admin-group` | `OG_OIDC_ADMIN_GROUP` | 可选。该组成员登录时获得管理员权限。 |
 | `http.host` | `OG_HTTP_HOST` | `0.0.0.0` |
@@ -108,6 +110,8 @@ search:
 ## 登录和账号安全
 
 启用 OpenID Connect 时，配置发现地址和客户端 ID，将 `external-url` 设为公开访问地址，再到提供商注册回调地址 `<external-url>/oauth/openid-connect/callback`。首次登录遵循实例注册策略。登录时匹配到已配置的管理员组，Nibble 会持久化授予管理员角色。
+
+浏览器登录请求 `openid profile email`，并按配置请求权限组 scope。配置的映射缺失、为空或用户名无效时，继续读取标准字段。UserInfo 未授权（401 或 403）或不存在（404）时，使用已验证的 ID Token。首次注册仍可手动填写用户名。账号绑定基于 `iss` 和 `sub`，已注册用户的本地资料保留其设置。
 
 打开 **设置 → 安全** 启用双重验证，用支持 TOTP 的验证器扫码或手动输入密钥。请保存启用时显示的五个一次性恢复码。重新生成恢复码或关闭双重验证时，需输入新的验证器验证码或恢复码。启用后登录还需完成第二步验证。
 

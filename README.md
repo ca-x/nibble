@@ -69,6 +69,8 @@ Set options in YAML or with environment variables. For the same key, Nibble chec
 | `oidc.client-key` | `OG_OIDC_CLIENT_KEY` | OpenID Connect client ID. |
 | `oidc.secret` | `OG_OIDC_SECRET` | Client secret when the OpenID Connect provider requires one. |
 | `oidc.provider-name` | `OG_OIDC_PROVIDER_NAME` | Sign-in button label. Defaults to `OpenID Connect`. |
+| `oidc.username-claim` | `NIBBLE_OIDC_USERNAME_CLAIM` | Optional claim used to suggest a local username. Defaults to `preferred_username`. |
+| `oidc.display-name-claim` | `NIBBLE_OIDC_DISPLAY_NAME_CLAIM` | Optional claim used as the display name at signup. Defaults to `name`, `nickname`, then the username. |
 | `oidc.group-claim-name` | `OG_OIDC_GROUP_CLAIM_NAME` | Optional group claim and requested scope. |
 | `oidc.admin-group` | `OG_OIDC_ADMIN_GROUP` | Optional group that grants administrator privileges at sign-in. |
 | `http.host` | `OG_HTTP_HOST` | `0.0.0.0` |
@@ -108,6 +110,8 @@ Set `embedding-version` to identify your deployment's model weights. Change it a
 ## Sign-in and account security
 
 To enable OpenID Connect, configure the discovery URL and client ID, set `external-url` to the public origin, and register `<external-url>/oauth/openid-connect/callback` with the provider. New identities follow the instance registration policy. Matching the configured administrator group grants a persistent Nibble administrator role at sign-in.
+
+Browser sign-in requests `openid profile email` and the configured group scope. Missing or blank mapped values and invalid username suggestions fall back to the standard claims. If UserInfo returns 401, 403 or 404, Nibble uses the verified ID token. First-time users can enter a local username manually. Account linking uses `iss` and `sub`. Existing users keep their local profile settings.
 
 In **Settings → Security**, turn on two-factor authentication and scan the QR code or enter the key in a TOTP app. Save the five single-use recovery codes shown at setup. A fresh authenticator code or recovery code can replace the set or disable the factor. Sign-in requires the second step when the factor is enabled.
 
