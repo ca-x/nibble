@@ -9,6 +9,7 @@ import { Navigate, NavLink, useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError, preferredName } from './api'
 import type { DeviceCode, DeviceStatus, GitHubStatus, Session, SshKey, SyncResult, Token, TokenScope, User } from './api'
 import { usePreferences } from './preferences'
+import { AboutMascot } from './about-mascot'
 import { Administration } from './administration'
 import { PluginSettings } from './plugins'
 import { ShareSettings } from './share-settings'
@@ -81,12 +82,15 @@ function About({ session }: { session?: Session }) {
   const build = session?.build
   return <>
     <h2>{t('about')}</h2>
-    <section className="setting-group" aria-labelledby="about-name">
-      <div className="about-identity"><img src={session?.instance_logo || '/nibble.png'} alt="" width={64} height={64} /><h3 id="about-name">{session?.instance_name || 'Nibble'}</h3></div>
-      {build && <dl className="about-details">
-        <div className="setting-row"><dt>{t('version')}</dt><dd><code>{build.version}</code></dd></div>
-        <div className="setting-row"><dt>{t('sourceRepository')}</dt><dd><a href={build.repository} target="_blank" rel="noreferrer">{build.repository.replace(/^https:\/\//, '')}<ArrowUpRight size={15} aria-hidden="true" /></a></dd></div>
-      </dl>}
+    <section className="setting-group about-panel" aria-labelledby="about-name">
+      <div className="about-info">
+        <div className="about-identity"><img src={session?.instance_logo || '/nibble.png'} alt="" width={64} height={64} /><h3 id="about-name">{session?.instance_name || 'Nibble'}</h3></div>
+        {build && <dl className="about-details">
+          <div className="setting-row"><dt>{t('version')}</dt><dd><code>{build.version}</code></dd></div>
+          <div className="setting-row"><dt>{t('sourceRepository')}</dt><dd><a href={build.repository} target="_blank" rel="noreferrer">{build.repository.replace(/^https:\/\//, '')}<ArrowUpRight size={15} aria-hidden="true" /></a></dd></div>
+        </dl>}
+      </div>
+      <AboutMascot />
     </section>
   </>
 }

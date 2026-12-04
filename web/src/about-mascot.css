@@ -1,0 +1,83 @@
+.about-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.about-info {
+  flex: 3 1 19rem;
+  min-inline-size: 0;
+}
+
+.about-identity h3 { overflow-wrap: anywhere; }
+
+.about-mascot {
+  flex: 2 1 14rem;
+  min-inline-size: 0;
+  margin: .75rem;
+}
+
+.about-mascot .mascot-button {
+  display: grid;
+  inline-size: 100%;
+  block-size: auto;
+  justify-items: center;
+  gap: 0;
+  padding: .25rem .75rem .5rem;
+  border-radius: 8px;
+  background: radial-gradient(ellipse at center, var(--accent-soft), var(--muted-surface) 75%);
+  color: var(--accent);
+  user-select: none;
+}
+
+.mascot-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.mascot-button:focus-visible .mascot-action { text-decoration: underline; }
+.mascot-button:active .mascot-action { background: var(--selected); }
+
+.mascot-art {
+  display: grid;
+  inline-size: min(100%, 12rem);
+  aspect-ratio: 1;
+}
+
+.mascot-frame {
+  background-image: url('./assets/nibble-mascot.webp');
+  background-repeat: no-repeat;
+  background-size: 600% 200%;
+}
+
+.mascot-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .4rem;
+  min-block-size: 2.75rem;
+  padding-inline: .75rem;
+  border-radius: 6px;
+  font-size: .875rem;
+  text-underline-offset: .2em;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mascot-button:hover .mascot-action { text-decoration: underline; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mascot-art { transition: transform 150ms var(--ease-out); }
+  .mascot-frame[data-reaction] { animation: mascot-react 240ms var(--ease-out); }
+
+  @media (hover: hover) and (pointer: fine) {
+    .mascot-button:hover .mascot-art { transform: translateY(-3px); }
+  }
+
+  @keyframes mascot-react {
+    from { transform: translateY(3px) scale(.96); }
+    48% { transform: translateY(-5px) scale(1.02); }
+  }
+}
+
+@media (forced-colors: active) {
+  .about-mascot .mascot-button { background: Canvas; color: ButtonText; }
+  .mascot-action { border: 1px solid ButtonText; }
+  .mascot-button:focus-visible { outline-color: Highlight; }
+}
