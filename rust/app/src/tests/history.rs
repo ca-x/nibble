@@ -19,7 +19,7 @@ async fn revision_setting_migrates_and_allows_only_the_current_snapshot() -> any
         .execute_unprepared("ALTER TABLE gists DROP COLUMN history_enabled")
         .await?;
     app.db
-        .execute_unprepared("DELETE FROM nibble_schema_versions WHERE version = 10")
+        .execute_unprepared("UPDATE nibble_schema_versions SET version = 9 WHERE version = 10")
         .await?;
     db::migrate(&app.db).await?;
     let migrated = request(&http, "GET", &path, None, None).await?;
