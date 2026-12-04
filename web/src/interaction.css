@@ -1,0 +1,96 @@
+.sidebar-toggle { display: none; }
+
+@media (width > 57rem) {
+  .app-grid.sidebar-collapsed { grid-template-columns: 4.5rem minmax(0, 1fr); }
+  .sidebar-collapsed .app-sidebar { padding-inline: .75rem; }
+  .sidebar-collapsed :is(.workspace-nav, .sidebar-footer) a {
+    justify-content: center;
+    min-block-size: 2.75rem;
+    padding-inline: 0;
+  }
+  .sidebar-collapsed :is(.workspace-nav, .sidebar-footer) a svg { inline-size: 22px; block-size: 22px; }
+  .sidebar-collapsed :is(.nav-heading, .workspace-nav a span, .sidebar-footer a span) { display: none; }
+  .app-sidebar { z-index: 1; }
+  .app-sidebar .sidebar-toggle {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-end: -1.375rem;
+    translate: 0 -50%;
+    display: grid;
+    place-items: center;
+    inline-size: 2.75rem;
+    block-size: 3.5rem;
+    padding: 0;
+    background: transparent;
+    border: 0;
+  }
+  .sidebar-toggle > span {
+    display: grid;
+    place-items: center;
+    inline-size: 1.5rem;
+    block-size: 2.875rem;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--limit);
+    border-radius: 1rem;
+    box-shadow: var(--shadow-card);
+  }
+  .sidebar-toggle:is(:hover, :focus-visible) > span { color: var(--accent); border-color: var(--accent-control); }
+}
+
+.app-sidebar {
+  background: linear-gradient(155deg, color-mix(in oklch, var(--sidebar) 87%, var(--accent-soft)), var(--sidebar) 62%);
+}
+
+:is(.editor-fields, .setting-group) {
+  background: linear-gradient(155deg, color-mix(in oklch, var(--surface) 92%, var(--accent-soft)), var(--surface) 60%);
+  box-shadow: var(--shadow-card);
+}
+
+@supports (backdrop-filter: blur(12px)) {
+  :is(.nibble-dropdown, .confirm, .sidebar-toggle > span) {
+    background: color-mix(in oklch, var(--surface) 92%, transparent);
+    backdrop-filter: blur(12px) saturate(125%);
+  }
+
+  @media (max-width: 57rem) {
+    :is(.app-sidebar, .settings-active .app-sidebar) {
+      background: color-mix(in oklch, var(--surface) 90%, transparent);
+      backdrop-filter: blur(12px) saturate(125%);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(button, a)[data-kumo-component]:not(:disabled, [aria-disabled='true']) { transition: scale 140ms var(--ease-out); }
+  :is(button, a)[data-kumo-component]:not(:disabled, [aria-disabled='true']):active { scale: .974; }
+  .app-sidebar .sidebar-toggle:active { scale: .95; }
+  .notice { animation: nibble-feedback 180ms var(--ease-out) both; }
+  @keyframes nibble-feedback {
+    from { opacity: 0; translate: 0 .2rem; }
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :is(.workspace-nav a, .sidebar-footer a, .settings-links a, .snippet-row) { position: relative; }
+  :is(.workspace-nav a, .sidebar-footer a, .settings-links a, .snippet-row)::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+    border-radius: inherit;
+    background: linear-gradient(105deg, color-mix(in oklch, var(--accent) 11%, transparent), transparent 88%);
+    opacity: 0;
+    scale: .88 1;
+    transform-origin: left center;
+    pointer-events: none;
+    transition: opacity 150ms var(--ease-out), scale 150ms var(--ease-out);
+  }
+  :is(.workspace-nav a, .sidebar-footer a, .settings-links a, .snippet-row):hover::after { opacity: 1; scale: 1; }
+}
+
+@media (forced-colors: active) {
+  :is(.app-sidebar, .nibble-dropdown, .confirm, .sidebar-toggle > span, .editor-fields, .setting-group) {
+    background: Canvas;
+    backdrop-filter: none;
+  }
+}

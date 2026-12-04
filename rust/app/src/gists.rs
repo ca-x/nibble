@@ -84,6 +84,8 @@ struct Pending {
     edit: Edit,
     author: String,
     fork: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fork_revision: Option<String>,
     #[serde(default)]
     files: IntentFiles,
 }
@@ -124,6 +126,7 @@ pub(crate) struct Summary {
     updated_at: String,
     created_at: String,
     archived: bool,
+    history_enabled: bool,
     stars: u64,
     forks: u64,
     file_count: i32,
@@ -174,6 +177,7 @@ pub(crate) fn routes() -> Router<App> {
             get(get_gist).patch(update).delete(remove),
         )
         .route("/api/gists/{id}/commits", get(commits))
+        .route("/api/gists/{id}/history", put(update_history))
         .route("/api/gists/{id}/revisions/{sha}", get(revision))
         .route("/api/gists/{id}/archive", get(archive))
         .route("/api/gists/{id}/raw/{*file}", get(raw))
@@ -494,6 +498,7 @@ async fn summary(
         updated_at: row.updated_at,
         created_at: row.created_at,
         archived: row.archived,
+        history_enabled: row.history_enabled,
         stars,
         forks,
         file_count: row.file_count,
@@ -833,12 +838,11 @@ pub(crate) async fn create_locked(
     app: &App,
     user: &User,
     edit: Edit,
-    fork_of: Option<String>,
     fixed_id: Option<String>,
 ) -> Result<gist::Model> {
     user.allow("write")?;
-    let edit = normalize(edit, fork_of.is_some())?;
-    create_intent_locked(app, user, edit, fork_of, fixed_id, None).await
+    let edit = normalize(edit, false)?;
+    create_intent_locked(app, user, edit, None, fixed_id, None).await
 }
 
 /// Creates a Gist from an OpenGist request that has already passed wire validation.
@@ -854,7 +858,7 @@ async fn create_intent_locked(
     app: &App,
     user: &User,
     mut edit: Edit,
-    fork_of: Option<String>,
+    fork: Option<ForkSource>,
     fixed_id: Option<String>,
     slug: Option<&str>,
 ) -> Result<gist::Model> {
@@ -882,7 +886,8 @@ async fn create_intent_locked(
         description: Set(String::new()),
         topics: Set(json!([])),
         archived: Set(false),
-        fork_of: Set(fork_of.clone()),
+        history_enabled: Set(true),
+        fork_of: Set(fork.as_ref().map(|source| source.id.clone())),
         revision: Set(None),
         file_count: Set(0),
         preview_filename: Set(String::new()),
@@ -895,7 +900,8 @@ async fn create_intent_locked(
         pending: Set(Some(serde_json::to_value(Pending {
             edit,
             author: user.username.clone(),
-            fork: fork_of,
+            fork_revision: fork.as_ref().and_then(|source| source.snapshot.clone()),
+            fork: fork.map(|source| source.id),
             files: IntentFiles::Replace,
         })?)),
     };
@@ -998,6 +1004,7 @@ async fn claim_edit(
         edit,
         author: user.username.clone(),
         fork: None,
+        fork_revision: None,
         files,
     })?;
     let claimed = gist::Entity::update_many()
@@ -1091,7 +1098,11 @@ async fn finish_intent(app: &App, row: gist::Model, run: IntentRun) -> Result<gi
                 anyhow::bail!("previously published Git head is unavailable");
             }
             if let Some(source) = fork_id {
-                git.fork(&source, &id)?;
+                if let Some(revision) = pending.fork_revision {
+                    git.fork_snapshot(&source, &id, &revision, &author)?;
+                } else {
+                    git.fork(&source, &id)?;
+                }
             } else {
                 git.create(&id, &files, &author)?;
             }
@@ -1282,8 +1293,45 @@ async fn commits(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<crate::git::Revision>>> {
     let user = auth::current(&app, &headers).await?;
-    active_row(&app, &id, user.as_ref()).await?;
+    let row = active_row(&app, &id, user.as_ref()).await?;
+    if !row.history_enabled {
+        return Ok(Json(Vec::new()));
+    }
     Ok(Json(git_call(&app, move |git| git.history(&id)).await?))
+}
+
+#[derive(Deserialize, Serialize)]
+struct HistorySetting {
+    enabled: bool,
+}
+
+async fn update_history(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(setting): Json<HistorySetting>,
+) -> Result<Json<HistorySetting>> {
+    let user = auth::require(&app, &headers).await?;
+    let _guard = app.writer.lock().await;
+    let row = model(&app, &id).await?;
+    can_write(&user, &row)?;
+    if row.revision.is_none() {
+        return Err(Error::missing());
+    }
+    if row.history_enabled != setting.enabled {
+        let changed = gist::Entity::update_many()
+            .col_expr(gist::Column::HistoryEnabled, setting.enabled.into())
+            .filter(gist::Column::Id.eq(&id))
+            .filter(gist::Column::OwnerId.eq(user.id))
+            .filter(query_visible())
+            .exec(&app.db)
+            .await?;
+        if changed.rows_affected == 0 && model(&app, &id).await?.history_enabled != setting.enabled
+        {
+            return Err(Error::conflict("The revision history setting changed"));
+        }
+    }
+    Ok(Json(setting))
 }
 
 fn check_revision(sha: &str) -> Result<()> {
@@ -1294,6 +1342,23 @@ fn check_revision(sha: &str) -> Result<()> {
     }
 }
 
+pub(crate) fn web_revision<'a>(
+    row: &'a gist::Model,
+    requested: Option<&'a str>,
+) -> Result<&'a str> {
+    let head = row.revision.as_deref().ok_or_else(Error::missing)?;
+    let Some(sha) = requested else {
+        return Ok(head);
+    };
+    check_revision(sha)?;
+    if row.history_enabled {
+        return Ok(sha);
+    }
+    head.starts_with(&sha.to_ascii_lowercase())
+        .then_some(head)
+        .ok_or_else(Error::missing)
+}
+
 async fn revision(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1302,7 +1367,7 @@ async fn revision(
     check_revision(&sha)?;
     let user = auth::current(&app, &headers).await?;
     let mut row = active_row(&app, &id, user.as_ref()).await?;
-    row.revision = Some(sha);
+    row.revision = Some(web_revision(&row, Some(&sha))?.to_owned());
     Ok(Json(full(&app, &headers, user.as_ref(), row).await?))
 }
 
@@ -1348,12 +1413,9 @@ async fn raw_response(
 ) -> Result<Response> {
     let user = auth::current(app, headers).await?;
     let row = active_row(app, &id, user.as_ref()).await?;
-    if let Some(sha) = query.revision.as_deref() {
-        check_revision(sha)?;
-    }
-    let revision = query.revision.or(row.revision);
+    let revision = web_revision(&row, query.revision.as_deref())?.to_owned();
     let filename = file.rsplit('/').next().unwrap_or("snippet.txt").to_owned();
-    let bytes = git_call(app, move |git| git.read(&id, revision.as_deref(), &file))
+    let bytes = git_call(app, move |git| git.read(&id, Some(&revision), &file))
         .await
         .map_err(|_| Error::missing())?;
     let attachment = query.download.unwrap_or(false)
@@ -1378,12 +1440,9 @@ async fn archive(
 ) -> Result<Response> {
     let user = auth::current(&app, &headers).await?;
     let row = active_row(&app, &id, user.as_ref()).await?;
-    if let Some(sha) = query.revision.as_deref() {
-        check_revision(sha)?;
-    }
-    let revision = query.revision.or(row.revision);
+    let revision = web_revision(&row, query.revision.as_deref())?.to_owned();
     let filename = format!("{id}.zip");
-    let bytes = git_call(&app, move |git| git.archive(&id, revision.as_deref())).await?;
+    let bytes = git_call(&app, move |git| git.archive(&id, Some(&revision))).await?;
     binary_response(bytes, "application/zip", Some(&filename))
 }
 
@@ -1469,6 +1528,11 @@ async fn fork(
     ))
 }
 
+struct ForkSource {
+    id: String,
+    snapshot: Option<String>,
+}
+
 /// Forks an authorized source through the same persisted intent as Gist creation.
 pub(crate) async fn fork_locked(
     app: &App,
@@ -1487,7 +1551,16 @@ pub(crate) async fn fork_locked(
         version: None,
         expires_at: None,
     };
-    create_intent_locked(app, user, edit, Some(source.id), None, None).await
+    let snapshot = if source.history_enabled {
+        None
+    } else {
+        Some(source.revision.ok_or_else(Error::missing)?)
+    };
+    let fork = ForkSource {
+        id: source.id,
+        snapshot,
+    };
+    create_intent_locked(app, user, edit, Some(fork), None, None).await
 }
 
 async fn forks(

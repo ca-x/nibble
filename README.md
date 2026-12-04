@@ -23,14 +23,14 @@ The screenshots show `v0.1.0`.
 
 ## Run with Docker
 
-Run the `v0.3.2` image from GitHub Container Registry.
+Run the `v0.3.5` image from GitHub Container Registry.
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.3.2
+  ghcr.io/ca-x/nibble:v0.3.5
 ```
 
 Open `http://localhost:6157`. The first local account becomes the administrator. Remove the `2222` port mapping and set `OG_SSH_GIT_ENABLED=disabled` if you only use Git over HTTP. The `latest` tag tracks the latest stable GitHub release.
@@ -92,7 +92,9 @@ Set options in YAML or with environment variables. For the same key, Nibble chec
 
 Nibble accesses SQLite, PostgreSQL, and MySQL through SeaORM. Database URLs use `postgres://user@host/database` or `mysql://user@host/database`. With SQLite the database lives alongside the Git repositories and installation key in the data directory. Use one active Nibble instance per data directory. Back up the database, repositories and key at the same point. Stop writes during the snapshot, or use coordinated snapshots if the database is external.
 
-The database schema is at version 9. Nibble records completed upgrades and rejects databases written by a newer schema. Git stores file bytes and history. SeaORM stores current permissions, metadata and synchronization state. [Data and version design](docs/design.md)
+The database schema is at version 10. Nibble records completed upgrades and rejects databases written by a newer schema. Git stores file bytes and history. SeaORM stores current permissions, metadata and synchronization state. [Data and version design](docs/design.md)
+
+Snippet owners can turn off revision history from a snippet’s actions menu. Nibble serves the current version and pauses access to older snapshots and their share links. Authorized Git clones retain the full repository history. Forks made while history is off start with the current snapshot.
 
 ## Semantic search
 

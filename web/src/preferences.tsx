@@ -12,6 +12,7 @@ type Preferences = {
   codeTheme: CodeTheme
   indent: '2' | '4' | 'tab'
   lineNumbers: boolean
+  sidebarCollapsed: boolean
 }
 
 const text = {
@@ -22,6 +23,8 @@ const text = {
   stargazers: ['Stargazers', '收藏者'],
   topics: ['Topics', '主题'], allTopics: ['All topics', '所有主题'],
   new: ['New snippet', '新建片段'], home: ['Home', '首页'],
+  collapseSidebar: ['Collapse sidebar', '收起侧栏'], expandSidebar: ['Expand sidebar', '展开侧栏'],
+  viewForks: ['View forks', '查看派生'], createFork: ['Fork this snippet', '派生此片段'],
   settings: ['Settings', '设置'], search: ['Search snippets…', '搜索代码片段…'], clearSearch: ['Clear search', '清除搜索'],
   sort: ['Sort snippets', '排序'], newest: ['Recently updated', '最近更新'], oldest: ['Oldest updated', '最早更新'], nameSort: ['Title A to Z', '按标题排序'],
   signIn: ['Sign in', '登录'], signOut: ['Sign out', '退出登录'], signUp: ['Create account', '创建账户'],
@@ -86,6 +89,11 @@ const text = {
   archiveQuestion: ['Archive this snippet?', '归档此片段？'], archiveHelp: ['The snippet remains readable. Unarchive it to edit its files.', '归档后仍可查看。取消归档后可以编辑文件。'],
   deleteQuestion: ['Delete this snippet?', '删除此片段？'], deleteHelp: ['Its files and revision history will be removed from Nibble.', 'Nibble 将删除其文件和修订历史。'],
   files: ['Files', '文件'], history: ['Revisions', '修订历史'], discussion: ['Discussion', '讨论'],
+  disableHistory: ['Turn off revision history', '关闭修订历史'], enableHistory: ['Turn on revision history', '开启修订历史'],
+  disableHistoryQuestion: ['Turn off revision history?', '关闭此片段的修订历史？'],
+  disableHistoryHelp: ['Older versions and their share links become unavailable in Nibble. Authorized Git clones still include the full history. You can turn history back on anytime.', '关闭后，旧版本及其分享链接在 Nibble 中暂停访问。获授权的 Git 克隆仍包含完整历史，开关可随时重新开启。'],
+  historyIsOff: ['Revision history is off. Showing the current version.', '修订历史已关闭，正在显示当前版本。'],
+  historyEnabled: ['Revision history is on.', '修订历史已开启。'], historyDisabled: ['Revision history is off.', '修订历史已关闭。'],
   viewedRevision: ['Viewing revision', '正在查看修订'], currentRevision: ['Back to latest', '返回最新版本'],
   viewDiff: ['View diff', '查看差异'], viewSnapshot: ['View snapshot', '查看快照'],
   revisionDiff: ['Revision diff', '修订差异'], backToRevisions: ['Back to revisions', '返回修订历史'],
@@ -278,6 +286,7 @@ const defaults: Preferences = {
   codeTheme: 'auto',
   indent: '2',
   lineNumbers: true,
+  sidebarCollapsed: false,
 }
 
 function read(): Preferences {
@@ -290,6 +299,7 @@ function read(): Preferences {
       codeTheme: stored.codeTheme === 'light' || stored.codeTheme === 'one-dark' ? stored.codeTheme : defaults.codeTheme,
       indent: ['2', '4', 'tab'].includes(stored.indent) ? stored.indent : defaults.indent,
       lineNumbers: typeof stored.lineNumbers === 'boolean' ? stored.lineNumbers : defaults.lineNumbers,
+      sidebarCollapsed: stored.sidebarCollapsed === true,
     }
   } catch {
     return defaults

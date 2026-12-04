@@ -408,6 +408,7 @@ async fn reserve_repository(app: &App, owner: &str, name: Option<&str>) -> Resul
         description: Set(String::new()),
         topics: Set(json!([])),
         archived: Set(false),
+        history_enabled: Set(true),
         fork_of: Set(None),
         revision: Set(None),
         file_count: Set(0),

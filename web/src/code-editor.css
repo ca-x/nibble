@@ -11,15 +11,13 @@
 }
 
 .snippet-code-editor .cm-scroller {
-  min-block-size: 8rem;
-  max-block-size: min(26rem, 54vh);
-  max-block-size: min(26rem, 54dvh);
+  min-block-size: var(--editor-min-height, min(14rem, var(--editor-height)));
+  max-block-size: var(--editor-height);
   overflow: auto;
   font: 400 .875rem/1.65 var(--mono);
 }
 
 .snippet-code-editor .cm-content {
-  min-block-size: 15rem;
   padding-block: .65rem;
 }
 

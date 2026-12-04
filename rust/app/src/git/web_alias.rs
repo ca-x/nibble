@@ -77,6 +77,9 @@ pub(super) async fn revisions(
 ) -> Result<Response> {
     let user = auth::current(&app, &headers).await?;
     let row = visible_alias(&app, &owner, &repo, user.as_ref()).await?;
+    if !row.history_enabled {
+        return Err(Error::missing());
+    }
     Ok(redirect(format!("/gists/{}?tab=history", row.id)))
 }
 
@@ -91,6 +94,7 @@ pub(super) async fn snapshot(
     if sha == "HEAD" {
         Ok(redirect(base))
     } else if (7..=40).contains(&sha.len()) && sha.bytes().all(|value| value.is_ascii_hexdigit()) {
+        gists::web_revision(&row, Some(&sha))?;
         Ok(redirect(format!("{base}?revision={sha}")))
     } else {
         Err(Error::missing())

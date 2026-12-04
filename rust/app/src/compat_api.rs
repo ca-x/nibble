@@ -755,6 +755,9 @@ async fn select_revision(app: &App, row: &gist::Model, sha: &str) -> Result<Opti
     if sha.eq_ignore_ascii_case(published) {
         return Ok(Some(published.to_owned()));
     }
+    if !row.history_enabled {
+        return Ok(gists::web_revision(row, Some(sha)).ok().map(str::to_owned));
+    }
     let (id, published, sha) = (
         row.id.clone(),
         published.to_owned(),
@@ -797,7 +800,11 @@ async fn detail(
 ) -> Result<GistDetails, Api> {
     let summary = simple(app, base, row).await?;
     let (files, truncated) = files_at(app, &row.id, revision).await?;
-    let history = history_page(app, &row.id, revision, 0, 10).await?;
+    let history = if row.history_enabled {
+        history_page(app, &row.id, revision, 0, 10).await?
+    } else {
+        Vec::new()
+    };
     let mut commits = Vec::with_capacity(history.len());
     for revision in history {
         commits.push(commit(app, revision).await?);
@@ -941,7 +948,7 @@ async fn list_commits(
     let published = row.revision.as_deref().ok_or_else(Api::internal)?;
     let offset = (page - 1).saturating_mul(per_page);
     // Git's skip parameter is bounded by a signed int.
-    let history = if offset <= i32::MAX as usize {
+    let history = if row.history_enabled && offset <= i32::MAX as usize {
         history_page(
             &app,
             &row.id,

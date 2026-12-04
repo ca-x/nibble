@@ -13,6 +13,7 @@ use tower::ServiceExt;
 
 use crate::{App, config::Config, db, gists, reconcile, router, transport};
 
+mod history;
 mod identity_brand;
 mod search;
 

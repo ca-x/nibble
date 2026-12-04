@@ -307,6 +307,60 @@ impl GitStore {
 
     /// Copies branches, tags and object data to an independently writable bare repository.
     pub(crate) fn fork(&self, source: &str, dest: &str) -> Result<()> {
+        self.fork_repository(source, dest, |source, repository| {
+            let source = source.canonicalize().context("resolve fork source")?;
+            let mut command = git_command();
+            command
+                .args(["clone", "--bare", "--no-local", "--template=", "--"])
+                .arg(source)
+                .arg(repository);
+            run_git(command, &[])?;
+            configure_repository(repository)
+        })
+    }
+
+    /// Forks a published tree without copying its parent commits or other refs.
+    pub(crate) fn fork_snapshot(
+        &self,
+        source: &str,
+        dest: &str,
+        revision: &str,
+        author: &str,
+    ) -> Result<()> {
+        self.fork_repository(source, dest, |source, repository| {
+            let oid = oid_from_output(revision.as_bytes().to_vec())?;
+            let tree = oid_from_output(run_git(
+                repository_command(
+                    source,
+                    &["rev-parse", "--verify", &format!("{oid}^{{tree}}")],
+                ),
+                &[],
+            )?)?;
+            init_bare(repository)?;
+            // Ask the local source only for the tree, including modes and binary blobs.
+            let mut fetch = repository_command(
+                repository,
+                &[
+                    "fetch",
+                    "--no-tags",
+                    "--no-recurse-submodules",
+                    "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack",
+                    "--",
+                ],
+            );
+            fetch.arg(source.canonicalize()?).arg(&tree);
+            run_git(fetch, &[])?;
+            Self::commit_tree(repository, None, &tree, author, "Fork snippet")?;
+            Ok(())
+        })
+    }
+
+    fn fork_repository(
+        &self,
+        source: &str,
+        dest: &str,
+        build: impl FnOnce(&Path, &Path) -> Result<()>,
+    ) -> Result<()> {
         let source_slot = lock_slot(source)?;
         let dest_slot = lock_slot(dest)?;
         if source == dest {
@@ -317,16 +371,7 @@ impl GitStore {
             .then(|| self.lock_slot(source_slot.max(dest_slot), RepoAccess::Write))
             .transpose()?;
         let source = self.repository(source)?;
-        self.publish(dest, |repository| {
-            let source = source.canonicalize().context("resolve fork source")?;
-            let mut command = git_command();
-            command
-                .args(["clone", "--bare", "--no-local", "--template=", "--"])
-                .arg(source)
-                .arg(repository);
-            run_git(command, &[])?;
-            configure_repository(repository)
-        })
+        self.publish(dest, |repository| build(&source, repository))
     }
 
     fn create_repository(&self, id: &str, build: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
@@ -377,8 +422,6 @@ impl GitStore {
         message: &str,
     ) -> Result<String> {
         validate_snapshot(files)?;
-        let (author_name, author_email) = identity(author)?;
-        ensure!(!message.contains('\0'), "commit message contains NUL");
         let entries = match parent {
             Some(parent) => tree_entries(repository, parent, false)?,
             None => Vec::new(),
@@ -402,7 +445,19 @@ impl GitStore {
         let mut write_tree = repository_command(repository, &["write-tree"]);
         write_tree.env("GIT_INDEX_FILE", &index);
         let tree = oid_from_output(run_git(write_tree, &[])?)?;
-        let mut commit = repository_command(repository, &["commit-tree", &tree, "-F", "-"]);
+        Self::commit_tree(repository, parent, &tree, author, message)
+    }
+
+    fn commit_tree(
+        repository: &Path,
+        parent: Option<&str>,
+        tree: &str,
+        author: &str,
+        message: &str,
+    ) -> Result<String> {
+        let (author_name, author_email) = identity(author)?;
+        ensure!(!message.contains('\0'), "commit message contains NUL");
+        let mut commit = repository_command(repository, &["commit-tree", tree, "-F", "-"]);
         if let Some(parent) = parent {
             commit.args(["-p", parent]);
         }

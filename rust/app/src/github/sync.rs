@@ -256,7 +256,7 @@ async fn apply_pull(
         version: None,
         expires_at: None,
     };
-    let row = match gists::create_locked(app, user, edit, None, Some(fixed_id[..32].into())).await {
+    let row = match gists::create_locked(app, user, edit, Some(fixed_id[..32].into())).await {
         Ok(row) => row,
         Err(error) if error.is_client_error() => {
             report.skipped += 1;

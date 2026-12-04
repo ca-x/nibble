@@ -2,7 +2,7 @@ import { Input } from '@cloudflare/kumo/components/input'
 import { Button, LinkButton } from '@cloudflare/kumo/components/button'
 import { Switch } from '@cloudflare/kumo/components/switch'
 import { Select } from '@cloudflare/kumo/components/select'
-import { ArrowLeft, ArrowUpRight, Check, ChevronRight, CloudDownload, Code2, Copy, Info, KeyRound, Link2, Monitor, Moon, Plus, ShieldCheck, Sun, UserRound } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Check, ChevronRight, CloudDownload, Code2, Copy, Info, KeyRound, Link2, Monitor, Moon, Plus, Puzzle, ShieldCheck, Sun, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { Navigate, NavLink, useNavigate, useParams } from 'react-router-dom'
@@ -25,7 +25,7 @@ const settingsPages = [
   { name: 'sshKeys', href: 'ssh-keys', icon: Code2 },
   { name: 'tokens', href: 'tokens', icon: KeyRound },
   { name: 'shareLinks', href: 'shares', icon: Link2 },
-  { name: 'plugins', href: 'plugins', icon: Link2 },
+  { name: 'plugins', href: 'plugins', icon: Puzzle },
   { name: 'administration', href: 'administration', icon: ShieldCheck },
   { name: 'about', href: 'about', icon: Info },
 ] as const

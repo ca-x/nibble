@@ -133,6 +133,8 @@ pub(crate) mod gist {
         pub(crate) description: String,
         pub(crate) topics: Json,
         pub(crate) archived: bool,
+        #[sea_orm(default_value = true)]
+        pub(crate) history_enabled: bool,
         pub(crate) fork_of: Option<String>,
         pub(crate) revision: Option<String>,
         pub(crate) file_count: i32,
@@ -304,7 +306,7 @@ pub(crate) async fn create_table<E: EntityTrait>(db: &DatabaseConnection, entity
 }
 
 pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
-    const VERSION: i32 = 9;
+    const VERSION: i32 = 10;
     create_table(db, schema_version::Entity).await?;
     let installed = schema_version::Entity::find()
         .order_by_desc(schema_version::Column::Version)
@@ -358,6 +360,9 @@ pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<()> {
         crate::gitlab::migrate(db).await?;
         crate::shares::migrate(db).await?;
     }
+    if installed < 10 {
+        migrate_gist_history(db).await?;
+    }
     schema_version::Entity::insert(schema_version::ActiveModel {
         version: Set(VERSION),
         applied_at: Set(now()),
@@ -392,6 +397,33 @@ async fn migrate_comment_edits(db: &DatabaseConnection) -> Result<()> {
         .add_column(ColumnDef::new(comment::Column::UpdatedAt).string().null());
     if let Err(error) = db.execute(db.get_database_backend().build(&alter)).await {
         // Another process may have installed the column after the first check.
+        check(db).await.map_err(|_| error)?;
+    }
+    Ok(())
+}
+
+async fn migrate_gist_history(db: &DatabaseConnection) -> Result<()> {
+    async fn check(db: &DatabaseConnection) -> Result<(), sea_orm::DbErr> {
+        gist::Entity::find()
+            .select_only()
+            .column(gist::Column::HistoryEnabled)
+            .filter(gist::Column::Id.is_null())
+            .into_tuple::<bool>()
+            .one(db)
+            .await?;
+        Ok(())
+    }
+    if check(db).await.is_ok() {
+        return Ok(());
+    }
+    let mut alter = Table::alter();
+    alter.table(gist::Entity).add_column(
+        ColumnDef::new(gist::Column::HistoryEnabled)
+            .boolean()
+            .not_null()
+            .default(true),
+    );
+    if let Err(error) = db.execute(db.get_database_backend().build(&alter)).await {
         check(db).await.map_err(|_| error)?;
     }
     Ok(())

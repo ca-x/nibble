@@ -18,6 +18,7 @@ export type GistSummary = {
   created_at: string
   updated_at: string
   archived: boolean
+  history_enabled?: boolean
   stars: number
   forks: number
   file_count: number

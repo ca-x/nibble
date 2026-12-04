@@ -190,6 +190,14 @@ pub(super) fn available(id: &str) -> Select<share::Entity> {
         .filter(eligible_source())
         .filter(
             Condition::any()
+                .add(gist::Column::HistoryEnabled.eq(true))
+                .add(
+                    Expr::col((gist::Entity, gist::Column::Revision))
+                        .equals((share::Entity, share::Column::Revision)),
+                ),
+        )
+        .filter(
+            Condition::any()
                 .add(share::Column::ExpiresAt.is_null())
                 .add(share::Column::ExpiresAt.gt(Utc::now().timestamp())),
         )

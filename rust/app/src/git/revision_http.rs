@@ -27,6 +27,9 @@ async fn revision_diff(
     let user = auth::current(&app, &headers).await?;
     let row = gists::model(&app, &id).await?;
     gists::can_read(&app, user.as_ref(), &row).await?;
+    if !row.history_enabled {
+        return Err(Error::missing());
+    }
     let published_head = row.revision.ok_or_else(Error::missing)?;
     let diff = gists::git_call(&app, move |git| {
         git.revision_diff(&id, &published_head, &sha)

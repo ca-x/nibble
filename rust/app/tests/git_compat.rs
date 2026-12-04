@@ -362,6 +362,19 @@ fn mixed_git_tree_can_be_viewed_and_binary_blobs_stay_byte_exact() -> Result<()>
         store.read("mixed", Some(&current), "nul.txt")?,
         embedded_nul
     );
+    store.fork_snapshot("mixed", "current-only", &current, "Bob")?;
+    assert_eq!(store.view_files("current-only", None)?, expected);
+    assert_eq!(
+        store.read("current-only", None, "nested/invalid.bin")?,
+        invalid_utf8
+    );
+    assert_eq!(store.read("current-only", None, "nul.txt")?, embedded_nul);
+    assert_eq!(store.history("current-only")?.len(), 1);
+    assert!(
+        store
+            .read("current-only", Some(&previous), "README.md")
+            .is_err()
+    );
     let archive = store.archive("mixed", Some(&current))?;
     for path in [b"nested/invalid.bin".as_slice(), b"nul.txt"] {
         assert!(archive.windows(path.len()).any(|name| name == path));

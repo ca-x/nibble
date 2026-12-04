@@ -140,7 +140,7 @@ function EditForm({ original, allowUpload, username }: { original?: Gist; allowU
     event.currentTarget.value = ''
   }
 
-  return <section className="page-width edit-screen" aria-labelledby="edit-title">
+  return <section className="edit-screen compose-screen" aria-labelledby="edit-title">
     <ButtonLink variant="ghost" className="button subtle back" to={back}><ArrowLeft size={17} aria-hidden="true" />{t('back')}</ButtonLink>
     <h1 id="edit-title">{t(original ? 'editSnippet' : 'new')}</h1>
     <form className="compose-form" onSubmit={event => void save(event)}>

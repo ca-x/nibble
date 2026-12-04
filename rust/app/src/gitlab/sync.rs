@@ -331,7 +331,7 @@ async fn apply_pull(
         version: None,
         expires_at: None,
     };
-    let row = gists::create_locked(app, user, edit, None, Some(local_id.to_owned())).await?;
+    let row = gists::create_locked(app, user, edit, Some(local_id.to_owned())).await?;
     let local_hash = local_snapshot(app, &row).await?.hash()?;
     if local_hash != remote_hash {
         // A prior import may have been committed before the link. Do not infer a baseline when they now differ.

@@ -200,20 +200,22 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
   const more = useRef<HTMLButtonElement>(null)
   const activeTab = useRef<HTMLButtonElement>(null)
   const diffHeading = useRef<HTMLHeadingElement>(null)
+  const path = gistApi(id)
+  const current = useResource<Gist>(path)
+  const gist = current.data
+  const historyEnabled = gist?.history_enabled !== false
   const requestedTab = tabName(search.get('tab'))
-  const tab = requestedTab === 'discussion' && session?.comments_enabled === false ? 'files' : requestedTab
+  const tab = (requestedTab === 'discussion' && session?.comments_enabled === false) || (requestedTab === 'history' && !historyEnabled) ? 'files' : requestedTab
   const requestedRevision = search.get('revision') || undefined
-  const revision = requestedTab === 'files' ? requestedRevision : undefined
-  const targetFile = tab === 'files' ? search.get('file') : null
+  const hiddenRevision = !historyEnabled && (requestedTab === 'history' || (requestedRevision && !gist?.revision?.startsWith(requestedRevision.toLowerCase())))
+  const revision = historyEnabled && requestedTab === 'files' ? requestedRevision : undefined
+  const targetFile = tab === 'files' && !hiddenRevision ? search.get('file') : null
   const line = Number(search.get('line'))
   const targetLine = Number.isSafeInteger(line) && line > 0 ? line : null
   const diffRevision = tab === 'history' && search.get('view') === 'diff' ? requestedRevision : undefined
   const previousDiff = useRef(diffRevision)
-  const path = gistApi(id)
-  const current = useResource<Gist>(path)
-  const older = useResource<Gist>(revision ? `${path}/revisions/${encodeURIComponent(revision)}` : null)
+  const older = useResource<Gist>(gist && revision ? `${path}/revisions/${encodeURIComponent(revision)}` : null)
   const view = revision ? older : current
-  const gist = current.data
   const owned = Boolean(gist && session?.user?.username === gist.owner)
   const containsBinary = Boolean(gist?.binary_files?.length)
   const canEditTasks = gist && owned && session?.gist_write === true && tab === 'files' && !requestedRevision
@@ -265,7 +267,21 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
     && (!gist.expires_at || Date.parse(gist.expires_at) > Date.now())
   const ownerName = preferredName(gist.owner, gist.owner_display_name)
   const object = view.data
-  const tabs = ([{ name: 'files', icon: FileCode2 }, { name: 'history', icon: History }, { name: 'discussion', icon: MessageSquare }] as const).filter(entry => entry.name !== 'discussion' || session?.comments_enabled !== false)
+  const tabs = ([{ name: 'files', icon: FileCode2 }, { name: 'history', icon: History }, { name: 'discussion', icon: MessageSquare }] as const).filter(entry => (
+    (entry.name !== 'history' || historyEnabled) && (entry.name !== 'discussion' || session?.comments_enabled !== false)
+  ))
+
+  function toggleHistory() {
+    const run = async () => {
+      const { enabled } = await api<{ enabled: boolean }>(`${path}/history`, { method: 'PUT', body: { enabled: !historyEnabled } })
+      current.setData({ ...gist!, history_enabled: enabled })
+      reloadList()
+      if (!enabled && (requestedTab === 'history' || requestedRevision)) openTab('files')
+      setNotice(enabled ? 'historyEnabled' : 'historyDisabled')
+    }
+    if (historyEnabled) setConfirm({ title: t('disableHistoryQuestion'), body: t('disableHistoryHelp'), label: t('disableHistory'), action: run })
+    else void action(run)
+  }
 
   function saveTask(filename: string, source: string, change: TaskChange) {
     if (!gist || !canEditTasks || taskEdit || gist.files[filename] !== source) return
@@ -349,11 +365,11 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
             {gist.visibility !== 'private' && <DropdownMenu.Item onClick={() => setEmbed(true)} icon={<Code2 size={16} aria-hidden="true" />}>{t('embedSnippet')}</DropdownMenu.Item>}
             <DropdownMenu.Item onClick={() => void action(() => downloadFile(archiveUrl(id, diffRevision ?? revision), `${gist.title.replace(/[^\p{L}\p{N}._-]/gu, '-') || id}.zip`))} icon={<Download size={16} aria-hidden="true" />}>{t('download')}</DropdownMenu.Item>
             <DropdownMenu.LinkItem render={<Link to={`${path}/stars`} />} icon={<Star size={16} aria-hidden="true" />}>{t('stargazers')} ({gist.stars})</DropdownMenu.LinkItem>
-            <DropdownMenu.LinkItem render={<Link to={`${path}/forks`} />} icon={<GitFork size={16} aria-hidden="true" />}>{t('forked')} ({gist.forks})</DropdownMenu.LinkItem>
+            {gist.forks > 0 && <DropdownMenu.LinkItem render={<Link to={`${path}/forks`} />} icon={<GitFork size={16} aria-hidden="true" />}>{t('viewForks')} ({gist.forks})</DropdownMenu.LinkItem>}
             {session?.user && <DropdownMenu.Item disabled={saving} onClick={() => void action(async () => {
               const fork = await api<Gist>(`${path}/forks`, { method: 'POST' })
               navigate(`/gists/${encodeURIComponent(fork.id)}?scope=forked`)
-            })} icon={<GitFork size={16} aria-hidden="true" />}>{t('fork')}{gist.forks > 0 ? ` (${gist.forks})` : ''}</DropdownMenu.Item>}
+            })} icon={<GitFork size={16} aria-hidden="true" />}>{t('createFork')}</DropdownMenu.Item>}
             {canPublish && (github.data?.connected
               ? <DropdownMenu.Item onClick={pushGitHub} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('push')}</DropdownMenu.Item>
               : !github.loading && <DropdownMenu.LinkItem render={<Link to="/settings/plugins?tab=github-gist" />} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('connect')}</DropdownMenu.LinkItem>)}
@@ -362,6 +378,7 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
                 ? <DropdownMenu.Item onClick={() => setGitlabRecovery(true)} icon={<Link2 size={16} aria-hidden="true" />}>{t('gitlabRecover')}</DropdownMenu.Item>
                 : !gitlabLink.loading && <DropdownMenu.Item onClick={pushGitLab} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('gitlabPush')}</DropdownMenu.Item>
               : !gitlab.loading && gitlab.data?.enabled !== false && <DropdownMenu.LinkItem render={<Link to="/settings/plugins?tab=gitlab-snippets" />} icon={<ArrowUpRight size={16} aria-hidden="true" />}>{t('gitlabConnect')}</DropdownMenu.LinkItem>)}
+            {owned && session?.gist_write && <DropdownMenu.Item disabled={saving} onClick={toggleHistory} icon={<History size={16} aria-hidden="true" />}>{t(historyEnabled ? 'disableHistory' : 'enableHistory')}</DropdownMenu.Item>}
             {canManage && !containsBinary && <DropdownMenu.Item onClick={scheduleArchive} icon={<Archive size={16} aria-hidden="true" />}>{t(gist.archived ? 'unarchive' : 'archive')}</DropdownMenu.Item>}
             {canManage && <DropdownMenu.Item variant="danger" onClick={() => setConfirm({ title: t('deleteQuestion'), body: t('deleteHelp'), label: t('delete'), destroy: true, action: async () => {
               await api<void>(path, { method: 'DELETE' })
@@ -388,6 +405,7 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
     </nav>
     <div className="tab-content">
       {notice && <Notice close={() => setNotice(undefined)}>{t(notice)}</Notice>}
+      {hiddenRevision && !notice && <Notice>{t('historyIsOff')} <button className="text-button" type="button" onClick={() => openTab('files')}>{t('currentRevision')}</button></Notice>}
       {gitlabLink.data?.recovery_required && <p className="error-note" role="status">{t('gitlabRecoverPending')}</p>}
       {error != null && <ErrorNote error={error} />}
       {tab === 'history' ? (diffRevision

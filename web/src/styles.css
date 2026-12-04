@@ -304,9 +304,25 @@ pre { margin: 0; }
 
 .page-width { width: min(100%, 63rem); margin-inline: auto; padding: 1.7rem clamp(1rem, 4vw, 4rem) 3.2rem; }
 .edit-screen h1 { margin: .6rem 0 1.5rem; }
-.edit-screen form { display: grid; gap: 1rem; }
 .page-width > .loading { padding-inline: 0; }
-.edit-screen .compose-form { grid-template-columns: minmax(0, 1fr) minmax(16rem, 19rem); align-items: start; gap: 1rem; }
+.compose-screen {
+  --editor-chrome-height: 17rem;
+  --editor-height: max(12rem, calc(100vh - var(--editor-chrome-height)));
+  container: compose / inline-size;
+  padding: clamp(.85rem, 2vw, 1.7rem) clamp(.8rem, 2.5vw, 2.5rem) 2rem;
+}
+@supports (height: 100dvh) {
+  .compose-screen {
+    --editor-height: max(12rem, calc(100dvh - var(--editor-chrome-height) - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  }
+}
+.compose-form { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 1rem; }
+@container compose (min-width: 44rem) {
+  .compose-form { grid-template-columns: minmax(0, 1fr) clamp(16rem, 25cqi, 21rem); }
+  @media (min-height: 48rem) {
+    .compose-side { position: sticky; inset-block-start: 1rem; }
+  }
+}
 .compose-side { display: grid; gap: .75rem; min-width: 0; }
 .editor-fields { display: grid; gap: .82rem; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--surface); padding: 1rem; }
 .compose-path { display: flex; align-items: center; gap: .4rem; min-width: 0; }
@@ -314,8 +330,8 @@ pre { margin: 0; }
 .compose-submit { inline-size: 100%; }
 .compose-submit > :first-child { flex: 1; }
 .compose-file-bar { flex-wrap: wrap; }
-.compose-file-bar .file-name-field { flex: 1 1 12rem; }
-.compose-file-controls { flex-wrap: wrap; }
+.compose-file-bar .file-name-field { flex: 1 1 12rem; min-inline-size: 0; }
+.compose-file-controls { flex: 0 1 auto; flex-wrap: wrap; min-inline-size: 0; }
 .compose-file-controls select { max-width: 100%; min-height: 2rem; border: 1px solid var(--control-border); border-radius: 6px; padding: .25rem .35rem; background: var(--surface); color: var(--ink); font-size: .8125rem; }
 .compose-add { justify-self: start; }
 .compose-topic-label { font-size: .875rem; font-weight: 600; }
@@ -348,6 +364,7 @@ pre { margin: 0; }
 .form-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-top: .72rem; }
 .back { margin-left: -.68rem; }
 .file-editor-list { display: grid; gap: .75rem; min-width: 0; }
+.file-editor-list:not(:has(> .editor-panel + .editor-panel)) { --editor-min-height: var(--editor-height); }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: .65rem; flex-wrap: wrap; }
 .file-name-field input { width: 100%; min-width: 0; border: 1px solid var(--control-border); border-radius: 6px; background: var(--surface); color: var(--ink); min-height: 2rem; padding: .27rem .48rem; }
 .file-editor-content { padding-bottom: .32rem; background: var(--code-surface); }
@@ -569,7 +586,8 @@ pre { margin: 0; }
   .nibble-dropdown [role='menuitem'] { min-height: 2.75rem; }
   .setting-switch::after { content: ''; position: absolute; inset: -.6rem 0; }
   .page-width { padding-block: .85rem 1.35rem; }
-  .edit-screen .compose-form { grid-template-columns: minmax(0, 1fr); }
+  .compose-screen { --editor-chrome-height: 21rem; }
+  .compose-file-controls select { min-height: 2.75rem; }
   .field :is(input,textarea,select), .file-name-field input { min-height: 2.75rem; font-size: 1rem; }
   .file-editor-list .section-head .cluster { gap: .3rem; }
   .auth-form { border-radius: 11px; padding: 1.25rem; }

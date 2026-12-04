@@ -23,14 +23,14 @@ Nibble 是自托管的 Git 代码片段库。可以在浏览器或 Git 客户端
 
 ## 用 Docker 运行
 
-从 GitHub Container Registry 拉取并运行 `v0.3.2` 镜像。
+从 GitHub Container Registry 拉取并运行 `v0.3.5` 镜像。
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.3.2
+  ghcr.io/ca-x/nibble:v0.3.5
 ```
 
 打开 `http://localhost:6157`。第一个本地账号会成为管理员。只需要 Git HTTP 时，可以移除 `2222` 端口映射，并设置 `OG_SSH_GIT_ENABLED=disabled`。`latest` 跟随最新的 GitHub 稳定发行版。
@@ -92,7 +92,9 @@ Windows 下运行 `nibble.exe`。默认数据目录为 `~/.nibble`，默认监�
 
 Nibble 通过 SeaORM 访问 SQLite、PostgreSQL 和 MySQL。数据库 URL 可用 `postgres://user@host/database` 或 `mysql://user@host/database`。使用 SQLite 时，数据库与 Git 仓库和实例密钥一同保存在数据目录。每个数据目录只运行一个 Nibble 实例。备份请保留同一时点的数据库、Git 仓库和实例密钥，快照期间暂停写入。使用外部数据库时可以协调两个存储位置的快照。
 
-当前数据库结构版本为 9。Nibble 记录已完成的升级，拒绝打开版本更高的数据库。Git 保存文件与版本历史，SeaORM 管理当前权限、元数据和同步状态。[数据与版本设计](docs/design.md)
+当前数据库结构版本为 10。Nibble 记录已完成的升级，拒绝打开版本更高的数据库。Git 保存文件与版本历史，SeaORM 管理当前权限、元数据和同步状态。[数据与版本设计](docs/design.md)
+
+片段所有者可在操作菜单里关闭修订历史。关闭期间，Nibble 提供当前版本，旧版本及对应的分享链接暂停访问。获授权的 Git 克隆仍保留完整历史，这时创建的派生从当前版本开始。
 
 ## 语义搜索
 

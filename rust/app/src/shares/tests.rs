@@ -418,6 +418,24 @@ async fn protected_snapshot_is_pinned_and_grant_stays_in_the_browser_route() -> 
     assert_eq!(pinned["revision"], initial["revision"]);
     assert_eq!(pinned["title"], "Original private title");
     assert_eq!(pinned["files"]["main.rs"], "original private content");
+    for enabled in [false, true] {
+        request(
+            &restarted,
+            "PUT",
+            &format!("/api/gists/{gist_id}/history"),
+            Some(&owner),
+            Some(json!({"enabled": enabled})),
+        )
+        .await?
+        .expect(StatusCode::OK);
+        link.open(&restarted, Some(&browser_cookie), None)
+            .await?
+            .expect(if enabled {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            });
+    }
     let recovered = request(
         &restarted,
         "POST",

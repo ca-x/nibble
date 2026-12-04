@@ -4,7 +4,7 @@ import { DropdownMenu } from '@cloudflare/kumo/components/dropdown'
 import { StrictMode, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowRight, ChevronDown, Code2, Command, Compass, Eye, EyeOff, GitFork, LibraryBig, ListTree, LogOut, Plus, Search, Settings2, Star, X } from 'lucide-react'
+import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Code2, Command, Compass, Eye, EyeOff, GitFork, LibraryBig, ListTree, LogOut, Plus, Search, Settings2, Star, X } from 'lucide-react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, preferredName } from './api'
 import type { Scope, Session, User } from './api'
@@ -19,6 +19,7 @@ import { ButtonLink, Avatar, Empty, ErrorNote, Loading, ThemeButton, useResource
 import { Embed } from './embed'
 import { Library, libraryScope, scopeLabels } from './workspace'
 import './styles.css'
+import './interaction.css'
 
 const navItems = [
   { name: 'mine', icon: LibraryBig },
@@ -98,21 +99,26 @@ function Header({ user, onLogout, scope, searchValue, name, logo }: { user: User
 }
 
 function Sidebar({ session, scope, settings }: { session: Session | undefined; scope: Scope; settings: boolean }) {
-  const { t } = usePreferences()
+  const { t, prefs, update } = usePreferences()
   const user = session?.user
   const location = useLocation()
   const inLibrary = location.pathname === '/' || location.pathname.startsWith('/library') || /^\/gists\/[^/]+\/?$/.test(location.pathname)
+  const sidebarAction = t(prefs.sidebarCollapsed ? 'expandSidebar' : 'collapseSidebar')
+  const Chevron = prefs.sidebarCollapsed ? ChevronRight : ChevronLeft
   return <aside className="app-sidebar">
-    <nav aria-label={t('library')} className="workspace-nav">
+    <Button type="button" variant="ghost" className="sidebar-toggle" aria-expanded={!prefs.sidebarCollapsed} aria-controls="workspace-nav" aria-label={sidebarAction} onClick={() => update({ sidebarCollapsed: !prefs.sidebarCollapsed })}>
+      <span><Chevron size={16} aria-hidden="true" /></span>
+    </Button>
+    <nav id="workspace-nav" aria-label={t('library')} className="workspace-nav">
       <p className="nav-heading" aria-hidden="true">{t('library')}</p>
-      {navItems.filter(item => user || item.name === 'public').map(({ name, icon: Icon }) => <Link key={name} to={`/library/${name}`} aria-current={inLibrary && scope === name ? 'page' : undefined}>
+      {navItems.filter(item => user || item.name === 'public').map(({ name, icon: Icon }) => <Link key={name} to={`/library/${name}`} aria-current={inLibrary && scope === name ? 'page' : undefined} aria-label={t(scopeLabels[name])} title={prefs.sidebarCollapsed ? t(scopeLabels[name]) : undefined}>
         <Icon size={19} aria-hidden="true" /><span className={name === 'mine' ? 'desktop-name' : undefined}>{t(scopeLabels[name])}</span>{name === 'mine' && <span className="compact-name">{t('library')}</span>}
       </Link>)}
-      <NavLink to={discoveryPath}><ListTree size={19} aria-hidden="true" /><span>{t('directory')}</span></NavLink>
+      <NavLink to={discoveryPath} aria-label={t('directory')} title={prefs.sidebarCollapsed ? t('directory') : undefined}><ListTree size={19} aria-hidden="true" /><span>{t('directory')}</span></NavLink>
       <Link className="mobile-settings" to="/settings" aria-current={settings ? 'page' : undefined}><Settings2 size={19} aria-hidden="true" /><span>{t('settings')}</span></Link>
     </nav>
     <div className="sidebar-footer">
-      <NavLink to="/settings"><Settings2 size={18} aria-hidden="true" /><span>{t('settings')}</span></NavLink>
+      <NavLink to="/settings" aria-label={t('settings')} title={prefs.sidebarCollapsed ? t('settings') : undefined}><Settings2 size={18} aria-hidden="true" /><span>{t('settings')}</span></NavLink>
     </div>
   </aside>
 }
@@ -245,7 +251,7 @@ function RequireUser({ user, children }: { user: User | null; children: ReactNod
 }
 
 function App() {
-  const { t } = usePreferences()
+  const { t, prefs } = usePreferences()
   const session = useResource<Session>('/session')
   const location = useLocation()
   const userDirectory = useMatch(`${discoveryPath}/users`)
@@ -282,7 +288,7 @@ function App() {
   return <div className="app-shell">
     <a className="skip-link" href="#main-content">{t('skip')}</a>
     <Header user={user} onLogout={logout} scope={scope} searchValue={userDirectory ? '' : search.get('q') ?? ''} name={session.data?.instance_name} logo={session.data?.instance_logo} />
-    <div className={`app-grid${settings ? ' settings-active' : ''}`}>
+    <div className={`app-grid${settings ? ' settings-active' : ''}${prefs.sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
       <Sidebar session={session.data} scope={scope} settings={settings} />
       <main id="main-content" className="app-main" tabIndex={-1}>
         {session.loading && !session.data ? <Loading /> : <Routes>

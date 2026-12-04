@@ -346,6 +346,7 @@ mod tests {
             description: String::new(),
             topics: serde_json::json!([]),
             archived: false,
+            history_enabled: true,
             fork_of: None,
             revision: Some("sha".into()),
             file_count: 1,
