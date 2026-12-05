@@ -268,3 +268,104 @@ fn share_visitor_budgets_match_the_design_contract() -> anyhow::Result<()> {
     assert!(shares.contains("git_reads: Arc::new(Semaphore::new(4))"));
     Ok(())
 }
+
+/// design.md: keyword search projects at most 48 KiB of text per snippet.
+#[test]
+fn keyword_projection_budget_is_48_kib() -> anyhow::Result<()> {
+    let source = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/gists.rs"))?;
+    assert!(source.contains("const SEARCH_BYTES: usize = 48 * 1024;"));
+    Ok(())
+}
+
+/// design.md: semantic budgets are 128 KiB per file, 256 KiB per tree,
+/// 512 gists, 512 chunks, 1,200-byte / 24-line chunks, top 100, eight locations.
+#[test]
+fn semantic_budgets_match_the_design_contract() -> anyhow::Result<()> {
+    let semantic = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/gists/search/semantic.rs"
+    ))?;
+    for constant in [
+        "const MAX_ROWS: usize = 512;",
+        "const MAX_CHUNKS: usize = 512;",
+        "const MAX_FILE_BYTES: usize = 128 * 1024;",
+        "const MAX_TREE_BYTES: usize = 256 * 1024;",
+        "const CHUNK_BYTES: usize = 1200;",
+        "const CHUNK_LINES: usize = 24;",
+        "const TOP_SEMANTIC_GISTS: usize = 100;",
+    ] {
+        assert!(
+            semantic.contains(constant),
+            "semantic budget changed: {constant}"
+        );
+    }
+    let search = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/gists/search.rs"))?;
+    assert!(search.contains("const MAX_LOCATIONS: usize = 8;"));
+    Ok(())
+}
+
+/// parity doc: revision diffs load at most an 80 KiB Git patch.
+#[test]
+fn revision_diff_budget_is_80_kib() -> anyhow::Result<()> {
+    let source = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/git/revision_diff.rs"
+    ))?;
+    assert!(source.contains("const MAX_PATCH_BYTES: usize = 80 * 1024;"));
+    Ok(())
+}
+
+/// parity doc: OpenGist detail listings cap at 50 files and 512 KiB per body.
+#[test]
+fn compat_listing_caps_match_the_reference() -> anyhow::Result<()> {
+    let source = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/compat_api.rs"))?;
+    assert!(source.contains("const MAX_FILES: usize = 50;"));
+    assert!(source.contains("const TRUNCATE_LIMIT: usize = 2 << 18;"));
+    assert!(source.contains("const DEFAULT_PER_PAGE: usize = 30;"));
+    assert!(source.contains("const MAX_PER_PAGE: usize = 100;"));
+    Ok(())
+}
+
+/// design.md: the instance holds one data directory; the README build story
+/// must keep the CI toolchain floor and the package version in sync.
+#[test]
+fn release_metadata_stays_consistent() -> anyhow::Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .ok_or_else(|| anyhow::anyhow!("repository root"))?
+        .to_path_buf();
+    let manifest = fs::read_to_string(root.join("rust/app/Cargo.toml"))?;
+    let version = manifest
+        .split("version = \"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .ok_or_else(|| anyhow::anyhow!("package version"))?;
+    let floor = manifest
+        .split("rust-version = \"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .ok_or_else(|| anyhow::anyhow!("rust-version"))?;
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))?;
+    assert!(
+        ci.contains(&format!("rustup toolchain install {floor}")),
+        "CI toolchain must match the Cargo rust-version floor"
+    );
+    let package = fs::read_to_string(root.join("web/package.json"))?;
+    assert!(
+        package.contains(&format!("\"version\": \"{version}\"")),
+        "web/package.json must track the Cargo version"
+    );
+    for readme in ["README.md", "README.zh-CN.md"] {
+        let text = fs::read_to_string(root.join(readme))?;
+        assert!(
+            text.contains(&format!("v{version}")),
+            "{readme} must reference the current release v{version}"
+        );
+        assert!(
+            text.contains(floor),
+            "{readme} must document the Rust floor {floor}"
+        );
+    }
+    Ok(())
+}
