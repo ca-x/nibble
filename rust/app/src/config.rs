@@ -135,11 +135,17 @@ impl Config {
 }
 
 fn setting(values: &Mapping, key: &str) -> Option<String> {
+    setting_with(values, key, |name| env::var(name).ok())
+}
+
+fn setting_with(
+    values: &Mapping,
+    key: &str,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
     let env_key = key.replace(['-', '.'], "_").to_ascii_uppercase();
     for prefix in ["NIBBLE", "OG"] {
-        if let Ok(value) = env::var(format!("{prefix}_{env_key}"))
-            && !value.is_empty()
-        {
+        if let Some(value) = env(&format!("{prefix}_{env_key}")).filter(|value| !value.is_empty()) {
             return Some(value);
         }
     }
@@ -251,6 +257,72 @@ fn read_or_create_key(data_dir: &Path) -> Result<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_match_the_documented_deployment_contract() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = dir.path().join("config.yml");
+        fs::write(
+            &config,
+            format!(
+                "data-dir: {}\nssh.git-enabled: disabled\n",
+                dir.path().display()
+            ),
+        )?;
+        let loaded = Config::load(Some(&config))?;
+        assert_eq!(loaded.http_port, 6157);
+        assert_eq!(loaded.http_host, "0.0.0.0");
+        assert!(loaded.git_http);
+        assert_eq!(loaded.ssh_port, 2222);
+        assert_eq!(loaded.ssh_host, IpAddr::from([0, 0, 0, 0]));
+        assert_eq!(loaded.ssh_mode, "disabled");
+        assert_eq!(loaded.log_level, "info");
+        assert_eq!(loaded.sqlite_journal, "WAL");
+        assert!(!loaded.require_login);
+        assert!(loaded.registration_open);
+        assert!(loaded.comments_enabled);
+        assert!(loaded.upload_enabled);
+        assert_eq!(loaded.instance_name, "Nibble");
+        assert_eq!(loaded.gitlab_base_url.as_str(), "https://gitlab.com/");
+        assert!(loaded.search_embeddings.is_none());
+        assert!(
+            loaded.database_url.contains("nibble.db"),
+            "{}",
+            loaded.database_url
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn nibble_environment_wins_over_og_environment_and_yaml() -> Result<()> {
+        let values: Mapping = serde_yaml::from_str("http.port: 7001\n")?;
+        let env = |name: &str| match name {
+            "NIBBLE_HTTP_PORT" => Some("7003".to_owned()),
+            "OG_HTTP_PORT" => Some("7002".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            setting_with(&values, "http.port", env).as_deref(),
+            Some("7003")
+        );
+        assert_eq!(
+            setting_with(&values, "http.port", |name| {
+                (name == "OG_HTTP_PORT").then(|| "7002".to_owned())
+            })
+            .as_deref(),
+            Some("7002")
+        );
+        assert_eq!(
+            setting_with(&values, "http.port", |_| None).as_deref(),
+            Some("7001")
+        );
+        // Empty environment assignments fall through, matching deployment docs.
+        assert_eq!(
+            setting_with(&values, "http.port", |_| Some(String::new())).as_deref(),
+            Some("7001")
+        );
+        Ok(())
+    }
 
     #[test]
     fn original_yaml_keys_support_flat_and_nested_notation() -> Result<()> {

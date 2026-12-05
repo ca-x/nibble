@@ -82,6 +82,11 @@ fn ollama_endpoint(base: &str) -> Result<Url> {
 }
 
 impl EmbeddingConfig {
+    /// Policy defaults the deployment contract tests assert against.
+    pub(crate) fn policy(&self) -> (bool, f64) {
+        (self.private, self.min_similarity)
+    }
+
     /// Ollama takes precedence; otherwise `search.local-model` selects a built-in model.
     pub(crate) fn load(
         value: impl Fn(&str) -> Option<String>,
