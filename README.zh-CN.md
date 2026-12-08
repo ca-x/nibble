@@ -23,14 +23,14 @@ Nibble 是自托管的 Git 代码片段库。可以在浏览器或 Git 客户端
 
 ## 用 Docker 运行
 
-从 GitHub Container Registry 拉取并运行 `v0.3.7` 镜像。
+从 GitHub Container Registry 拉取并运行 `v0.3.8` 镜像。
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.3.7
+  ghcr.io/ca-x/nibble:v0.3.8
 ```
 
 打开 `http://localhost:6157`。第一个本地账号会成为管理员。只需要 Git HTTP 时，可以移除 `2222` 端口映射，并设置 `OG_SSH_GIT_ENABLED=disabled`。`latest` 跟随最新的 GitHub 稳定发行版。

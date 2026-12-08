@@ -33,7 +33,7 @@
 .assistant-body { flex: 1; min-height: 9rem; overflow-y: auto; padding: .9rem; }
 .assistant-greeting { color: var(--muted); text-align: center; padding: 1.5rem 0; font-size: .9375rem; }
 .assistant-log { display: grid; gap: .5rem; }
-.bubble { max-width: 85%; padding: .5rem .75rem; border-radius: 14px; overflow-wrap: anywhere; }
+.assistant-log .bubble { position: relative; inset: auto; max-width: 85%; padding: .5rem .75rem; border-radius: 14px; overflow-wrap: anywhere; }
 .bubble.user { justify-self: end; background: var(--accent-control); color: var(--on-accent); transform-origin: bottom right; }
 .bubble.assistant { justify-self: start; background: var(--muted-surface); transform-origin: bottom left; }
 /* Replies render as Markdown, so undo the preview's own padding and keep code readable. */
