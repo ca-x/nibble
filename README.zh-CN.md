@@ -23,14 +23,14 @@ Nibble 是自托管的 Git 代码片段库。可以在浏览器或 Git 客户端
 
 ## 用 Docker 运行
 
-从 GitHub Container Registry 拉取并运行 `v0.3.6` 镜像。
+从 GitHub Container Registry 拉取并运行 `v0.3.7` 镜像。
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.3.6
+  ghcr.io/ca-x/nibble:v0.3.7
 ```
 
 打开 `http://localhost:6157`。第一个本地账号会成为管理员。只需要 Git HTTP 时，可以移除 `2222` 端口映射，并设置 `OG_SSH_GIT_ENABLED=disabled`。`latest` 跟随最新的 GitHub 稳定发行版。
@@ -100,7 +100,7 @@ Nibble 通过 SeaORM 访问 SQLite、PostgreSQL 和 MySQL。数据库 URL 可用
 
 关键词搜索开箱可用。管理员在 **设置 → 实例管理 → 语义搜索** 选择后端：由 Nibble 下载并在 CPU 上运行的内置模型、外部 Ollama 实例，或共用的 AI 服务商。内置模型为 `minilm`（Multilingual MiniLM-L12-v2）和 `qwen3`（Qwen3-Embedding-0.6B），每个文件都固定到具体修订版本，并在可用前按大小和 SHA-256 校验。下载来源可选 Hugging Face 或 ModelScope，默认主机不可达时用 `NIBBLE_HF_ENDPOINT` 或 `NIBBLE_MODELSCOPE_ENDPOINT` 指向镜像。
 
-AI 服务商本身在 **设置 → 实例管理 → AI** 配置，与助手共用，API 密钥用实例密钥封存。选择服务商后端时，语义搜索使用在此填写的嵌入模型，搜索文本会离开本实例。
+AI 服务商本身在 **设置 → 实例管理 → AI** 配置，与助手共用。请在此选择或输入对话模型以启用助手。API 密钥用实例密钥封存。选择服务商后端时，语义搜索使用「语义搜索」中填写的嵌入模型，搜索文本会离开本实例。
 
 要接入可信的 Ollama 实例，可配置以下 YAML 或对应的 `NIBBLE_SEARCH_OLLAMA_URL`、`NIBBLE_SEARCH_EMBEDDING_MODEL` 和 `NIBBLE_SEARCH_EMBEDDING_VERSION` 环境变量。配置文件中的搜索设置优先于管理页面。
 

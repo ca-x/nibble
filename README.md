@@ -23,14 +23,14 @@ The screenshots show `v0.1.0`.
 
 ## Run with Docker
 
-Run the `v0.3.6` image from GitHub Container Registry.
+Run the `v0.3.7` image from GitHub Container Registry.
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.3.6
+  ghcr.io/ca-x/nibble:v0.3.7
 ```
 
 Open `http://localhost:6157`. The first local account becomes the administrator. Remove the `2222` port mapping and set `OG_SSH_GIT_ENABLED=disabled` if you only use Git over HTTP. The `latest` tag tracks the latest stable GitHub release.
@@ -100,7 +100,7 @@ Snippet owners can turn off revision history from a snippet’s actions menu. Ni
 
 Keyword search works out of the box. An administrator picks the backend under **Settings → Administration → Semantic search**: a built-in model that Nibble downloads and runs on the CPU, an external Ollama instance, or the shared AI provider. The built-in models are `minilm` (Multilingual MiniLM-L12-v2) and `qwen3` (Qwen3-Embedding-0.6B). Every file is pinned to a revision and verified by size and SHA-256 before it becomes usable. Downloads come from Hugging Face or ModelScope; point `NIBBLE_HF_ENDPOINT` or `NIBBLE_MODELSCOPE_ENDPOINT` at a mirror when the default hosts are unreachable.
 
-The AI provider itself is configured under **Settings → Administration → AI** and shared with the assistant. The API key is sealed with the instance key. With the provider backend, semantic search uses the embedding model you name there, so the search text leaves the instance.
+The AI provider itself is configured under **Settings → Administration → AI** and shared with the assistant. Choose or enter a chat model there to enable the assistant. The API key is sealed with the instance key. With the provider backend, semantic search uses the embedding model named under **Semantic search**, so the search text leaves the instance.
 
 For hybrid search against a trusted Ollama instance, use the YAML below or set `NIBBLE_SEARCH_OLLAMA_URL`, `NIBBLE_SEARCH_EMBEDDING_MODEL`, and `NIBBLE_SEARCH_EMBEDDING_VERSION`. Configuration-file search settings take precedence over the administration page.
 

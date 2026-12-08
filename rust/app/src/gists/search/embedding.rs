@@ -83,6 +83,7 @@ fn ollama_endpoint(base: &str) -> Result<Url> {
 
 impl EmbeddingConfig {
     /// Policy defaults the deployment contract tests assert against.
+    #[cfg(test)]
     pub(crate) fn policy(&self) -> (bool, f64) {
         (self.private, self.min_similarity)
     }

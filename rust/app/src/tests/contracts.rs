@@ -113,25 +113,77 @@ fn semantic_search_defaults_are_off_and_private_embedding_is_explicit() -> anyho
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let none = crate::gists::EmbeddingConfig::load(|_| None, root)?;
     assert!(none.is_none());
-    let enabled = crate::gists::EmbeddingConfig::load(|key| match key {
-        "search.ollama-url" => Some("http://127.0.0.1:11434".into()),
-        "search.embedding-model" => Some("bge-m3".into()),
-        "search.embedding-version" => Some("1".into()),
-        _ => None,
-    }, root)?
+    let enabled = crate::gists::EmbeddingConfig::load(
+        |key| match key {
+            "search.ollama-url" => Some("http://127.0.0.1:11434".into()),
+            "search.embedding-model" => Some("bge-m3".into()),
+            "search.embedding-version" => Some("1".into()),
+            _ => None,
+        },
+        root,
+    )?
     .ok_or_else(|| anyhow::anyhow!("configured embeddings"))?;
     let (private, floor) = enabled.policy();
     assert!(!private, "search.embed-private must default to false");
     assert_eq!(floor, 0.35);
-    let private = crate::gists::EmbeddingConfig::load(|key| match key {
-        "search.ollama-url" => Some("http://127.0.0.1:11434".into()),
-        "search.embedding-model" => Some("bge-m3".into()),
-        "search.embedding-version" => Some("1".into()),
-        "search.embed-private" => Some("true".into()),
-        _ => None,
-    }, root)?
+    let private = crate::gists::EmbeddingConfig::load(
+        |key| match key {
+            "search.ollama-url" => Some("http://127.0.0.1:11434".into()),
+            "search.embedding-model" => Some("bge-m3".into()),
+            "search.embedding-version" => Some("1".into()),
+            "search.embed-private" => Some("true".into()),
+            _ => None,
+        },
+        root,
+    )?
     .ok_or_else(|| anyhow::anyhow!("configured embeddings"))?;
     assert!(private.policy().0);
+    Ok(())
+}
+
+/// Every feature listed in the release notes has a reachable server surface.
+#[test]
+fn assistant_mcp_and_ai_configuration_are_wired() -> anyhow::Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let main = fs::read_to_string(root.join("src/main.rs"))?;
+    for mount in [
+        "mod assistant;",
+        "mod ai_settings;",
+        "mod mcp;",
+        "merge(assistant::routes())",
+        "merge(ai_settings::routes())",
+        "merge(mcp_settings::routes())",
+        "merge(search_settings::routes())",
+        ".route(mcp::ENDPOINT, any(mcp::http))",
+    ] {
+        assert!(
+            main.contains(mount),
+            "release feature is not mounted: {mount}"
+        );
+    }
+    let assistant = fs::read_to_string(root.join("src/assistant.rs"))?;
+    assert!(assistant.contains("async fn chat("));
+    assert!(assistant.contains("generate_text("));
+    Ok(())
+}
+
+/// The assistant has no unauthenticated shortcut, even before configuration.
+#[tokio::test]
+async fn assistant_chat_requires_a_session() -> anyhow::Result<()> {
+    let (_root, app) = fixture().await?;
+    let http = router(app);
+    let anonymous = request(
+        &http,
+        "POST",
+        "/api/assistant/chat",
+        None,
+        Some(json!({ "messages": [{ "role": "user", "content": "hello" }] })),
+    )
+    .await?;
+    assert!(
+        anonymous.status == StatusCode::UNAUTHORIZED || anonymous.status == StatusCode::FORBIDDEN,
+        "assistant chat must require a session"
+    );
     Ok(())
 }
 
