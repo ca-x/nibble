@@ -142,6 +142,7 @@ async fn session_state(State(app): State<App>, headers: HeaderMap) -> Result<Jso
         },
         "oauth_providers": crate::oauth::links(&app),
         "passkey_enabled": passkey::enabled(&app, &headers),
+        "ai_enabled": crate::ai_settings::current(&app.db).await?.provider.is_some(),
     })))
 }
 

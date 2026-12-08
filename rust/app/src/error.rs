@@ -11,6 +11,10 @@ pub(crate) type Result<T> = std::result::Result<T, Error>;
 pub(crate) struct Error(StatusCode, String);
 
 impl Error {
+    /// The client-facing message; never carries internal detail.
+    pub(crate) fn message(&self) -> &str {
+        &self.1
+    }
     pub(crate) fn is_unauthenticated(&self) -> bool {
         self.0 == StatusCode::UNAUTHORIZED
     }

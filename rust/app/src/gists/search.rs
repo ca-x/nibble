@@ -1,7 +1,10 @@
 mod embedding;
+pub(crate) mod models;
+mod native;
 mod semantic;
 
-pub(crate) use embedding::EmbeddingConfig;
+pub(crate) use embedding::Download;
+pub(crate) use embedding::{EMBEDDING_PROVIDERS, EmbeddingConfig, KEYLESS_PROVIDERS};
 pub(super) use semantic::Status;
 
 use std::{
@@ -25,7 +28,8 @@ const MAX_LOCATIONS: usize = 8;
 pub(crate) struct Search {
     public: Mutex<Option<Projection>>,
     account: Mutex<Option<Projection>>,
-    semantic: Option<Arc<semantic::Semantic>>,
+    // Swapped as a whole on reconfiguration so projections never mix models.
+    semantic: std::sync::RwLock<Option<Arc<semantic::Semantic>>>,
 }
 
 struct Projection {
@@ -78,15 +82,41 @@ impl From<&gist::Model> for Source {
 
 impl Search {
     pub(crate) fn new(config: Option<EmbeddingConfig>) -> anyhow::Result<Self> {
+        let search = Self::default();
+        search.reconfigure(config)?;
+        Ok(search)
+    }
+
+    /// Replaces the semantic backend; `None` falls back to keyword search.
+    pub(crate) fn reconfigure(&self, config: Option<EmbeddingConfig>) -> anyhow::Result<()> {
         let semantic = config
             .map(embedding::Embeddings::new)
             .transpose()?
             .map(semantic::Semantic::new)
             .map(Arc::new);
-        Ok(Self {
+        let previous = std::mem::replace(
+            &mut *self
+                .semantic
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
             semantic,
-            ..Self::default()
-        })
+        );
+        if previous.is_some() {
+            native::evict();
+        }
+        Ok(())
+    }
+
+    fn semantic(&self) -> Option<Arc<semantic::Semantic>> {
+        self.semantic
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Local model download progress, if the active backend is a built-in model.
+    pub(crate) fn download(&self) -> Option<embedding::Download> {
+        self.semantic().map(|semantic| semantic.download())
     }
 
     pub(super) async fn rank(
@@ -96,7 +126,7 @@ impl Search {
         rows: &[gist::Model],
         query: &Query,
     ) -> (Status, semantic::Ranks) {
-        if let Some(semantic) = &self.semantic {
+        if let Some(semantic) = self.semantic() {
             semantic.rank(app, account, rows, query).await
         } else {
             (Status::Keyword, semantic::Ranks::default())

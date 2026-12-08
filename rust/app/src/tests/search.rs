@@ -211,13 +211,16 @@ async fn hybrid_search_rechecks_visibility_ownership_and_revision() -> anyhow::R
     let config_path = root.path().join("config.yml");
     let make_config = |private: bool, version: &str| -> anyhow::Result<crate::config::Config> {
         let mut config = crate::config::Config::load(Some(&config_path))?;
-        config.search_embeddings = crate::gists::EmbeddingConfig::load(|key| match key {
-            "search.ollama-url" => Some(endpoint.clone()),
-            "search.embedding-model" => Some("fixture".into()),
-            "search.embedding-version" => Some(version.into()),
-            "search.embed-private" => Some(private.to_string()),
-            _ => None,
-        })?;
+        config.search_embeddings = crate::gists::EmbeddingConfig::load(
+            |key| match key {
+                "search.ollama-url" => Some(endpoint.clone()),
+                "search.embedding-model" => Some("fixture".into()),
+                "search.embedding-version" => Some(version.into()),
+                "search.embed-private" => Some(private.to_string()),
+                _ => None,
+            },
+            root.path(),
+        )?;
         Ok(config)
     };
     let app = crate::App::new(make_config(false, "first")?).await?;

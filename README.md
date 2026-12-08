@@ -92,13 +92,17 @@ Set options in YAML or with environment variables. For the same key, Nibble chec
 
 Nibble accesses SQLite, PostgreSQL, and MySQL through SeaORM. Database URLs use `postgres://user@host/database` or `mysql://user@host/database`. With SQLite the database lives alongside the Git repositories and installation key in the data directory. Use one active Nibble instance per data directory. Back up the database, repositories and key at the same point. Stop writes during the snapshot, or use coordinated snapshots if the database is external.
 
-The database schema is at version 10. Nibble records completed upgrades and rejects databases written by a newer schema. Git stores file bytes and history. SeaORM stores current permissions, metadata and synchronization state. [Data and version design](docs/design.md)
+The database schema is at version 12. Nibble records completed upgrades and rejects databases written by a newer schema. Git stores file bytes and history. SeaORM stores current permissions, metadata and synchronization state. [Data and version design](docs/design.md)
 
 Snippet owners can turn off revision history from a snippet’s actions menu. Nibble serves the current version and pauses access to older snapshots and their share links. Authorized Git clones retain the full repository history. Forks made while history is off start with the current snapshot.
 
 ## Semantic search
 
-Keyword search works out of the box. For hybrid search, pull an embedding model on a trusted Ollama instance, then use the YAML below or set `NIBBLE_SEARCH_OLLAMA_URL`, `NIBBLE_SEARCH_EMBEDDING_MODEL`, and `NIBBLE_SEARCH_EMBEDDING_VERSION`.
+Keyword search works out of the box. An administrator picks the backend under **Settings → Administration → Semantic search**: a built-in model that Nibble downloads and runs on the CPU, an external Ollama instance, or the shared AI provider. The built-in models are `minilm` (Multilingual MiniLM-L12-v2) and `qwen3` (Qwen3-Embedding-0.6B). Every file is pinned to a revision and verified by size and SHA-256 before it becomes usable. Downloads come from Hugging Face or ModelScope; point `NIBBLE_HF_ENDPOINT` or `NIBBLE_MODELSCOPE_ENDPOINT` at a mirror when the default hosts are unreachable.
+
+The AI provider itself is configured under **Settings → Administration → AI** and shared with the assistant. The API key is sealed with the instance key. With the provider backend, semantic search uses the embedding model you name there, so the search text leaves the instance.
+
+For hybrid search against a trusted Ollama instance, use the YAML below or set `NIBBLE_SEARCH_OLLAMA_URL`, `NIBBLE_SEARCH_EMBEDDING_MODEL`, and `NIBBLE_SEARCH_EMBEDDING_VERSION`. Configuration-file search settings take precedence over the administration page.
 
 ```yaml
 search:
@@ -108,6 +112,10 @@ search:
 ```
 
 Set `embedding-version` to identify your deployment's model weights. Change it and restart Nibble when the weights change. Adjust the cosine floor with `search.min-similarity` or `NIBBLE_SEARCH_MIN_SIMILARITY` (default `0.35`). The first search starts indexing in the background. Keyword search remains available during the build and provider outages. Nibble sends search terms and indexed text to the configured service. Include private and unlisted snippets in their owner's semantic search by explicitly setting `search.embed-private: true` or `NIBBLE_SEARCH_EMBED_PRIVATE=true`. [Search design and limits](docs/design.md#片段搜索与定位)
+
+## MCP server
+
+Install and enable **MCP server** under **Settings → Plugins → Install plugins**. Nibble then serves the Model Context Protocol over Streamable HTTP at `/mcp`. Clients authenticate with a Nibble access token that has the `read` scope; a write-only token cannot read snippets through it. The tools are `search_snippets`, `get_snippet` and `list_topics`. Each tool call is limited to 30 seconds and only sees what the token's owner may read.
 
 ## Sign-in and account security
 

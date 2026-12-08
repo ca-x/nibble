@@ -17,6 +17,7 @@ import { isShareDocument } from './share-link'
 import { Settings } from './settings'
 import { ButtonLink, Avatar, Empty, ErrorNote, Loading, ThemeButton, useResource } from './ui'
 import { Embed } from './embed'
+import { Assistant } from './assistant'
 import { Library, libraryScope, scopeLabels } from './workspace'
 import './styles.css'
 import './interaction.css'
@@ -307,6 +308,7 @@ function App() {
         </Routes>}
       </main>
     </div>
+    {session.data?.ai_enabled && <Assistant />}
   </div>
 }
 

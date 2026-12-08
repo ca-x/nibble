@@ -27,3 +27,6 @@ rustc-ice-*.txt
 /nibble-data/
 /web/node_modules/
 /web/dist/
+
+# Nightshift runtime state
+/.nightshift/

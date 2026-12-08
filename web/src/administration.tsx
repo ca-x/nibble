@@ -10,12 +10,14 @@ import { usePreferences } from './preferences'
 import { Avatar, ConfirmDialog, ErrorNote, Loading, Notice, useResource, VisibilityLabel } from './ui'
 import type { ConfirmAction } from './ui'
 import { SiteBrandingSettings } from './branding'
+import { SearchSettingsPanel } from './search-settings'
+import { AiSettingsPanel } from './ai-settings'
 
 type RegistrationSettings = { registration_policy: RegistrationPolicy; require_login: boolean | null }
 
 export function Administration({ session, refresh }: { session: Session | undefined; refresh: () => void }) {
   const { t, lang } = usePreferences()
-  const [screen, setScreen] = useState<'registration' | 'branding' | 'users' | 'snippets' | 'invitations'>('registration')
+  const [screen, setScreen] = useState<'registration' | 'branding' | 'aiSettings' | 'semanticSearch' | 'users' | 'snippets' | 'invitations'>('registration')
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
   const [error, setError] = useState<unknown>()
   const [busy, setBusy] = useState(false)
@@ -50,11 +52,13 @@ export function Administration({ session, refresh }: { session: Session | undefi
   return <>
     <h2>{t('administration')}</h2>
     <nav className="detail-tabs administration-tabs" aria-label={t('administration')}>
-      {(['registration', 'branding', 'users', 'snippets', 'invitations'] as const).map(key => <button className={key === screen ? 'active' : undefined} type="button" key={key} aria-current={key === screen ? 'page' : undefined} onClick={() => { setScreen(key); setNotice(undefined) }}>{t(key)}</button>)}
+      {(['registration', 'branding', 'aiSettings', 'semanticSearch', 'users', 'snippets', 'invitations'] as const).map(key => <button className={key === screen ? 'active' : undefined} type="button" key={key} aria-current={key === screen ? 'page' : undefined} onClick={() => { setScreen(key); setNotice(undefined) }}>{t(key)}</button>)}
     </nav>
     {error != null && <ErrorNote error={error} />}
     {notice && <Notice close={() => setNotice(undefined)}>{notice}</Notice>}
     {screen === 'branding' && <SiteBrandingSettings refreshSession={refresh} />}
+    {screen === 'aiSettings' && <AiSettingsPanel refreshSession={refresh} />}
+    {screen === 'semanticSearch' && <SearchSettingsPanel />}
     {screen === 'registration' && <>
       <section className="setting-group" aria-label={t('registration')}>
         <div className="setting-group-heading"><h3>{t('registration')}</h3></div>

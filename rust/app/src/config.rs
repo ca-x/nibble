@@ -94,6 +94,7 @@ impl Config {
         ) {
             bail!("invalid sqlite.journal-mode");
         }
+        let search_embeddings = crate::gists::EmbeddingConfig::load(value, &data_dir)?;
         Ok(Self {
             data_dir,
             database_url,
@@ -108,7 +109,7 @@ impl Config {
             ssh_user: value("ssh.username"),
             external_ssh_domain: value("ssh.external-domain"),
             lazycat_trust_key: value("lazycat.trust-key"),
-            search_embeddings: crate::gists::EmbeddingConfig::load(value)?,
+            search_embeddings,
             require_login: parsed(value("require-login"), "require-login", false)?,
             registration_open: !parsed(value("disable-signup"), "disable-signup", false)?,
             comments_enabled: !parsed(value("disable-comments"), "disable-comments", false)?,

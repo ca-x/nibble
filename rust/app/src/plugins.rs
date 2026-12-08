@@ -34,6 +34,12 @@ pub(crate) const GITLAB_SNIPPETS: Descriptor = Descriptor {
     version: "0.1.0",
 };
 
+pub(crate) const MCP: Descriptor = Descriptor {
+    id: "mcp",
+    category: "ai",
+    version: "0.1.0",
+};
+
 pub(crate) async fn enabled(app: &App, github_enabled: bool) -> Result<Vec<&'static str>> {
     let mut ids = Vec::new();
     if github_enabled {
@@ -41,6 +47,9 @@ pub(crate) async fn enabled(app: &App, github_enabled: bool) -> Result<Vec<&'sta
     }
     if gitlab::enabled(app).await? {
         ids.push(GITLAB_SNIPPETS.id);
+    }
+    if crate::mcp_settings::enabled(app).await? {
+        ids.push(MCP.id);
     }
     Ok(ids)
 }
@@ -63,6 +72,7 @@ pub(crate) async fn administrator(app: &App, headers: &HeaderMap) -> Result<()> 
 enum CatalogEntry {
     Github(github::Settings),
     Gitlab(gitlab::Settings),
+    Mcp(crate::mcp_settings::Settings),
 }
 
 async fn catalog(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec<CatalogEntry>>> {
@@ -70,6 +80,7 @@ async fn catalog(State(app): State<App>, headers: HeaderMap) -> Result<Json<Vec<
     Ok(Json(vec![
         CatalogEntry::Github(github::catalog_entry(&app).await?),
         CatalogEntry::Gitlab(gitlab::catalog_entry(&app).await?),
+        CatalogEntry::Mcp(crate::mcp_settings::catalog_entry(&app).await?),
     ]))
 }
 

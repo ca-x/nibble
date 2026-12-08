@@ -1,7 +1,7 @@
 export type User = { id: string | number; username: string; admin: boolean; email?: string; display_name?: string }
 export type BuildInfo = { version: string; repository: string }
 export type RegistrationPolicy = 'open' | 'invitation_only' | 'closed'
-export type Session = { user: User | null; gist_write: boolean; registration_open: boolean; registration_policy: RegistrationPolicy; github_device_enabled: boolean; enabled_plugins?: string[]; upload_enabled?: boolean; comments_enabled?: boolean; instance_name?: string; instance_logo?: string; build?: BuildInfo; require_login?: boolean; oauth_providers?: { name: string; label: string }[] }
+export type Session = { user: User | null; gist_write: boolean; registration_open: boolean; registration_policy: RegistrationPolicy; github_device_enabled: boolean; enabled_plugins?: string[]; upload_enabled?: boolean; comments_enabled?: boolean; instance_name?: string; instance_logo?: string; build?: BuildInfo; require_login?: boolean; oauth_providers?: { name: string; label: string }[]; ai_enabled?: boolean }
 export type SiteBranding = { name: string | null; default_name: string; logo_url: string; revision: string }
 export type Visibility = 'public' | 'unlisted' | 'private'
 export type Scope = 'mine' | 'public' | 'starred' | 'forked'
@@ -68,7 +68,7 @@ export type GitLabLink = { url: string | null; recovery_required: boolean }
 export type DeviceCode = { user_code: string; verification_uri: string; interval: number; expires_in: number }
 export type DeviceStatus = { status: 'pending' | 'slow_down' | 'connected' | 'expired' | 'denied'; interval: number }
 export type SyncResult = { imported: number; updated: number; pushed: number; conflicts: number; skipped: number }
-export type Plugin = { id: string; category: 'sync' | 'formatting'; version: string; installed: boolean; enabled: boolean; managed: boolean; client_id?: string | null; base_url?: string }
+export type Plugin = { id: string; category: 'sync' | 'formatting' | 'ai'; version: string; installed: boolean; enabled: boolean; managed: boolean; client_id?: string | null; base_url?: string; endpoint?: string }
 export type Token = { id: string | number; name: string; created_at: string; token?: string; scope?: TokenScope }
 export type TokenScope = 'read' | 'write' | 'all'
 export type SshKey = { id: string | number; name: string; fingerprint?: string; created_at: string }
@@ -115,4 +115,21 @@ export function rawUrl(id: string, file: string, revision?: string) {
 
 export function archiveUrl(id: string, revision?: string) {
   return `/api${gistApi(id)}/archive${revision ? `?revision=${encodeURIComponent(revision)}` : ''}`
+}
+export type AiProviderOption = { id: string; requires_key: boolean }
+export type AiSettings = { provider: string | null; base_url: string | null; has_key: boolean; revision: string; providers: AiProviderOption[] }
+export type SearchModelStatus = { id: 'minilm' | 'qwen3'; label: string; dimension: number; total_bytes: number; downloaded_bytes: number; installed: boolean }
+export type SearchSettings = {
+  backend: 'auto' | 'ollama' | 'local' | 'provider' | 'off'
+  ollama_url: string | null
+  ollama_model: string | null
+  local_model: 'minilm' | 'qwen3'
+  model_source: 'huggingface' | 'modelscope'
+  embed_private: boolean
+  revision: string
+  managed: boolean
+  download: { state: 'downloading' | 'ready' | 'error'; downloaded: number; error: string | null } | null
+  models: SearchModelStatus[]
+  ai_model: string | null
+  ai_provider: string | null
 }

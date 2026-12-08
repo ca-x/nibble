@@ -1,3 +1,4 @@
+mod ai_settings;
 mod auth;
 mod branding;
 mod builtin_ssh;
@@ -10,9 +11,12 @@ mod git;
 mod github;
 mod gitlab;
 mod invite;
+mod mcp;
+mod mcp_settings;
 mod oauth;
 mod oidc;
 mod plugins;
+mod search_settings;
 mod secrets;
 mod shares;
 mod snippet_sync;
@@ -34,7 +38,7 @@ use axum::{
     http::{HeaderName, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{any, get},
 };
 use clap::{Parser, Subcommand};
 use config::Config;
@@ -140,6 +144,7 @@ async fn main() -> Result<()> {
     lock.try_lock()
         .context("another Nibble server is using this data directory")?;
     let app = App::new(config).await?;
+    search_settings::apply(&app).await?;
     match args.command {
         None | Some(Command::Serve) => serve(app).await?,
         Some(Command::Admin {
@@ -271,9 +276,13 @@ fn router(app: App) -> Router {
         .merge(oauth::routes())
         .merge(oidc::routes())
         .merge(plugins::routes())
+        .merge(mcp_settings::routes())
+        .merge(search_settings::routes())
+        .merge(ai_settings::routes())
         .merge(shares::routes())
         .merge(totp::routes())
         .merge(transport::routes())
+        .route(mcp::ENDPOINT, any(mcp::http))
         .fallback(frontend)
         .layer(middleware::from_fn_with_state(app.clone(), request_policy))
         .layer(TraceLayer::new_for_http())

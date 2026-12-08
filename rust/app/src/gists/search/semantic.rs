@@ -94,6 +94,10 @@ impl Semantic {
         }
     }
 
+    pub(super) fn download(&self) -> super::embedding::Download {
+        self.provider.download()
+    }
+
     pub(super) async fn rank(
         self: &Arc<Self>,
         app: &App,

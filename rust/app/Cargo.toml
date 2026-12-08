@@ -9,6 +9,8 @@ description = "Self-hosted Git snippets with GitHub and GitLab sync"
 
 [dependencies]
 aes-gcm = "0.10"
+aimux-core = "0.7.0"
+aimux-providers = { version = "0.7.0", default-features = false }
 anyhow = "1"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["multipart"] }
@@ -46,6 +48,12 @@ url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 webauthn-rs = { version = "0.6.2", default-features = false, features = ["conditional-ui", "danger-allow-state-serialisation"] }
 webauthn-rs-proto = "0.6.2"
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+candle-transformers = "0.11.1"
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
+rmcp = { version = "3.11", features = ["transport-io", "elicitation", "transport-streamable-http-server"] }
+schemars = { version = "1", features = ["chrono04"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

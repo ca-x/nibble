@@ -92,13 +92,17 @@ Windows 下运行 `nibble.exe`。默认数据目录为 `~/.nibble`，默认监�
 
 Nibble 通过 SeaORM 访问 SQLite、PostgreSQL 和 MySQL。数据库 URL 可用 `postgres://user@host/database` 或 `mysql://user@host/database`。使用 SQLite 时，数据库与 Git 仓库和实例密钥一同保存在数据目录。每个数据目录只运行一个 Nibble 实例。备份请保留同一时点的数据库、Git 仓库和实例密钥，快照期间暂停写入。使用外部数据库时可以协调两个存储位置的快照。
 
-当前数据库结构版本为 10。Nibble 记录已完成的升级，拒绝打开版本更高的数据库。Git 保存文件与版本历史，SeaORM 管理当前权限、元数据和同步状态。[数据与版本设计](docs/design.md)
+当前数据库结构版本为 12。Nibble 记录已完成的升级，拒绝打开版本更高的数据库。Git 保存文件与版本历史，SeaORM 管理当前权限、元数据和同步状态。[数据与版本设计](docs/design.md)
 
 片段所有者可在操作菜单里关闭修订历史。关闭期间，Nibble 提供当前版本，旧版本及对应的分享链接暂停访问。获授权的 Git 克隆仍保留完整历史，这时创建的派生从当前版本开始。
 
 ## 语义搜索
 
-关键词搜索开箱可用。要启用混合搜索，先在可信的 Ollama 实例拉取嵌入模型，再配置以下 YAML 或对应的 `NIBBLE_SEARCH_OLLAMA_URL`、`NIBBLE_SEARCH_EMBEDDING_MODEL` 和 `NIBBLE_SEARCH_EMBEDDING_VERSION` 环境变量。
+关键词搜索开箱可用。管理员在 **设置 → 实例管理 → 语义搜索** 选择后端：由 Nibble 下载并在 CPU 上运行的内置模型、外部 Ollama 实例，或共用的 AI 服务商。内置模型为 `minilm`（Multilingual MiniLM-L12-v2）和 `qwen3`（Qwen3-Embedding-0.6B），每个文件都固定到具体修订版本，并在可用前按大小和 SHA-256 校验。下载来源可选 Hugging Face 或 ModelScope，默认主机不可达时用 `NIBBLE_HF_ENDPOINT` 或 `NIBBLE_MODELSCOPE_ENDPOINT` 指向镜像。
+
+AI 服务商本身在 **设置 → 实例管理 → AI** 配置，与助手共用，API 密钥用实例密钥封存。选择服务商后端时，语义搜索使用在此填写的嵌入模型，搜索文本会离开本实例。
+
+要接入可信的 Ollama 实例，可配置以下 YAML 或对应的 `NIBBLE_SEARCH_OLLAMA_URL`、`NIBBLE_SEARCH_EMBEDDING_MODEL` 和 `NIBBLE_SEARCH_EMBEDDING_VERSION` 环境变量。配置文件中的搜索设置优先于管理页面。
 
 ```yaml
 search:
@@ -108,6 +112,10 @@ search:
 ```
 
 `embedding-version` 由管理员维护。更换权重时更新它并重启 Nibble。可用 `search.min-similarity` 或 `NIBBLE_SEARCH_MIN_SIMILARITY` 调整模型的最低余弦相似度，默认 `0.35`。首次搜索触发后台索引，构建期间或服务不可用时仍可按关键词搜索。搜索词和索引文本会发给该服务。只有通过 `search.embed-private: true` 或 `NIBBLE_SEARCH_EMBED_PRIVATE=true` 显式启用后，私有与不公开片段才参与所有者的语义搜索。 [设计与范围](docs/design.md#片段搜索与定位)
+
+## MCP 服务
+
+在 **设置 → 插件 → 安装插件** 安装并启用 **MCP 服务**，Nibble 会在 `/mcp` 以 Streamable HTTP 提供 Model Context Protocol。客户端使用带 `read` 权限的 Nibble 访问令牌认证，只有写入权限的令牌无法通过它读取片段。提供的工具为 `search_snippets`、`get_snippet` 和 `list_topics`。每次工具调用限时 30 秒，且只能看到令牌所有者有权读取的内容。
 
 ## 登录和账号安全
 

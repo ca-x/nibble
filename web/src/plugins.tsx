@@ -12,10 +12,11 @@ import type { Message } from './preferences'
 import { ConfirmDialog, ErrorNote, Loading, Notice, useResource } from './ui'
 import type { ConfirmAction } from './ui'
 
-const categories = { sync: 'sync', formatting: 'formattingPlugins' } as const
-const syncPlugins = new Map<string, { label: Message; description: Message; toggleHelp: Message }>([
+const categories = { sync: 'sync', formatting: 'formattingPlugins', ai: 'aiPlugins' } as const
+const pluginInfo = new Map<string, { label: Message; description: Message; toggleHelp: Message; uninstallHelp?: Message }>([
   ['github-gist', { label: 'github', description: 'githubPluginSummary', toggleHelp: 'enablePluginHelp' }],
   ['gitlab-snippets', { label: 'gitlab', description: 'gitlabPluginSummary', toggleHelp: 'gitlabEnableHelp' }],
+  ['mcp', { label: 'mcpServer', description: 'mcpServerSummary', toggleHelp: 'mcpServerEnableHelp', uninstallHelp: 'mcpServerUninstallHelp' }],
 ])
 
 export function PluginSettings({ enabled, admin, refresh, github }: { enabled: string[]; admin: boolean; refresh: () => void; github: ReactNode }) {
@@ -73,7 +74,7 @@ function PluginCatalog({ plugins, published, openManage }: { plugins: Plugin[]; 
       return <section className="plugin-category" key={category} aria-labelledby={`plugins-${category}`}>
         <h3 id={`plugins-${category}`}>{t(label)}</h3>
         {group.map(plugin => {
-          const info = syncPlugins.get(plugin.id)
+          const info = pluginInfo.get(plugin.id)
           return info && <div key={plugin.id} className="setting-group setting-row">
             <span><strong>{t(info.label)}</strong><small>{t(info.description)}</small><small>{t('version')} {plugin.version}</small></span>
             <Button type="button" className="button" variant={plugin.installed ? 'secondary' : 'primary'} disabled={busy} onClick={() => plugin.installed ? openManage() : void install(plugin.id)}>{t(plugin.installed ? 'managePlugins' : 'installPlugin')}</Button>
@@ -98,7 +99,7 @@ function ManagePlugin({ plugin, published }: { plugin: Plugin; published: (plugi
   const [error, setError] = useState<unknown>()
   const [saved, setSaved] = useState(false)
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
-  const info = syncPlugins.get(plugin.id)
+  const info = pluginInfo.get(plugin.id)
   if (!info) return null
   const path = `/admin/plugins/${encodeURIComponent(plugin.id)}`
   const isGitHub = plugin.id === 'github-gist'
@@ -121,14 +122,16 @@ function ManagePlugin({ plugin, published }: { plugin: Plugin; published: (plugi
     <div><h3>{t(info.label)}</h3><p className="quiet">{t('version')} {plugin.version}</p></div>
     {isGitHub
       ? <label className="field"><span>{t('githubClientId')}</span><Input value={clientId} onChange={event => setClientId(event.target.value)} readOnly={plugin.managed} required={enabled} maxLength={128} pattern="[a-zA-Z0-9_\-]+" autoComplete="off" spellCheck={false} aria-describedby="github-client-id-help" /><small id="github-client-id-help">{plugin.managed ? t('pluginManaged') : <>{t('githubClientHelp')} <a href="https://github.com/settings/developers" target="_blank" rel="noreferrer">{t('githubApps')}</a></>}</small></label>
-      : <div className="field"><Input label={t('gitlabServer')} description={t('gitlabServerHelp')} value={plugin.base_url ?? ''} readOnly /></div>}
+      : plugin.id === 'mcp'
+        ? <div className="field"><Input label={t('mcpServerEndpoint')} description={t('mcpServerEndpointHelp')} value={plugin.endpoint ?? ''} readOnly /></div>
+        : <div className="field"><Input label={t('gitlabServer')} description={t('gitlabServerHelp')} value={plugin.base_url ?? ''} readOnly /></div>}
     <label className="setting-row plugin-toggle"><span><strong>{t('enablePlugin')}</strong><small>{t(info.toggleHelp)}</small></span><Switch className="setting-switch" aria-label={t('enablePlugin')} checked={enabled} onCheckedChange={setEnabled} /></label>
     {error != null && <ErrorNote error={error} />}
     {saved && <Notice close={() => setSaved(false)}>{t('saved')}</Notice>}
     <div className="cluster">
       <Button type="submit" className="button" variant="primary" disabled={busy}>{t('save')}</Button>
       <Button type="button" className="button" variant="secondary-destructive" disabled={busy} onClick={() => setConfirm({
-        title: t('uninstallPluginQuestion'), body: t('uninstallPluginHelp'), label: t('uninstallPlugin'), destroy: true,
+        title: t('uninstallPluginQuestion'), body: t(info.uninstallHelp ?? 'uninstallPluginHelp'), label: t('uninstallPlugin'), destroy: true,
         action: async () => published(await api<Plugin>(path, { method: 'PUT', body: { action: 'uninstall' } })),
       })}>{t('uninstallPlugin')}</Button>
     </div>

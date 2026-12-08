@@ -1,7 +1,9 @@
 mod discovery;
 mod search;
 
-pub(crate) use search::{EmbeddingConfig, Search};
+pub(crate) use search::{
+    Download, EMBEDDING_PROVIDERS, EmbeddingConfig, KEYLESS_PROVIDERS, Search, models,
+};
 
 use std::collections::BTreeMap;
 
