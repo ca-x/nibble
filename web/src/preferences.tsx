@@ -299,6 +299,10 @@ const text = {
   aiSettings: ['AI', 'AI'], aiProvider: ['AI provider', 'AI 服务商'], aiProviderHint: ['Shared by the assistant and semantic search. The assistant appears only when a provider is set.', '助手和语义搜索共用此配置。只有选择了服务商，助手才会显示。'],
   aiNone: ['Not configured', '未配置'], aiBaseUrl: ['Address', '服务地址'], aiBaseUrlHint: ['Optional. Leave empty to use the provider default.', '可选。留空则使用服务商默认地址。'],
   aiApiKey: ['API key', 'API 密钥'], aiApiKeySaved: ['A key is saved. Leave empty to keep it.', '已保存密钥。留空则保持不变。'], aiApiKeyNotNeeded: ['This provider does not need a key.', '该服务商不需要密钥。'], aiClearKey: ['Remove saved key', '删除已保存的密钥'],
+  aiModel: ['Model', '模型'], aiModelHint: ['Used by the assistant. Pick one from the provider list, or type a model name.', '助手使用此模型。可以从服务商列表中选择，也可以直接输入模型名。'],
+  aiModelUnset: ['Not selected', '未选择'], aiModelManual: ['Model name', '模型名称'], aiModelFetch: ['Fetch models', '拉取模型'], aiModelFetching: ['Fetching models…', '正在拉取模型…'],
+  aiModelListed: ['Models available:', '可用模型数：'], aiModelEmpty: ['The provider returned no models. Type the model name.', '服务商没有返回模型，请直接输入模型名。'],
+  aiModelKeyFirst: ['Save the API key first to fetch the model list.', '请先保存 API 密钥，然后再拉取模型列表。'],
   searchManaged: ['The configuration file sets the search backend. Edit it there and restart Nibble.', '搜索后端由配置文件指定。请在配置文件中修改并重启 Nibble。'],
   searchBackend: ['Search backend', '搜索后端'], searchBackendHint: ['Keyword search always works. Semantic search adds results with similar meaning.', '关键词搜索始终可用。语义搜索会补充含义相近的结果。'],
   searchAuto: ['Automatic', '自动'], searchLocal: ['Built-in model', '内置模型'], searchOff: ['Off', '关闭'],
@@ -312,7 +316,7 @@ const text = {
   assistantChat: ['Chat', '对话'], assistantFind: ['Find', '查找'], assistantActions: ['Actions', '快捷操作'],
   assistantGreeting: ['Hi, how can I help?', '你好，有什么可以帮你？'], assistantAsk: ['Ask anything…', '随便问点什么…'], assistantSend: ['Send', '发送'],
   assistantFindHint: ['Search your snippets by meaning', '按含义搜索你的片段'], assistantNewSnippet: ['New snippet', '新建片段'], assistantSettings: ['Settings', '设置'],
-  assistantPending: ['AI chat is not connected yet.', 'AI 对话暂未接通。'],
+  assistantThinking: ['Thinking…', '正在思考…'],
   saving: ['Saving…', '正在保存…'], deleteModelQuestion: ['Delete this model?', '删除这个模型？'], deleteModelHint: ['Semantic search with this model stops working until you download it again.', '删除后，使用该模型的语义搜索将无法工作，需要重新下载。'],
 
 } as const
