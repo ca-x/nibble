@@ -1,4 +1,5 @@
 mod ai_settings;
+mod assistant;
 mod auth;
 mod branding;
 mod builtin_ssh;
@@ -279,6 +280,7 @@ fn router(app: App) -> Router {
         .merge(mcp_settings::routes())
         .merge(search_settings::routes())
         .merge(ai_settings::routes())
+        .merge(assistant::routes())
         .merge(shares::routes())
         .merge(totp::routes())
         .merge(transport::routes())

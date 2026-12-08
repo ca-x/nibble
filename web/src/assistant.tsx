@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { MessageCircle, Plus, Search, Send, Settings2, Sparkles, X, Zap } from 'lucide-react'
+import { api } from './api'
+import MarkdownPreview from './markdown'
 import { usePreferences } from './preferences'
+import { errorMessage } from './ui'
 import './assistant.css'
 
 const tabs = [
@@ -13,21 +16,20 @@ const tabs = [
 
 type Tab = typeof tabs[number]['name']
 type Line = { role: 'user' | 'assistant'; text: string }
+const MAX_TURNS = 20
 
 export function Assistant() {
-  const { t } = usePreferences()
+  const { t, lang } = usePreferences()
   const go = useNavigate()
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<Tab>('assistantChat')
   const [draft, setDraft] = useState('')
   const [lines, setLines] = useState<Line[]>([])
   const [thinking, setThinking] = useState(false)
+  const [failure, setFailure] = useState<unknown>()
   const input = useRef<HTMLInputElement>(null)
   const orb = useRef<HTMLButtonElement>(null)
-  const reply = useRef<number | undefined>(undefined)
   const index = tabs.findIndex(entry => entry.name === tab)
-
-  useEffect(() => () => window.clearTimeout(reply.current), [])
 
   useEffect(() => {
     if (!open) return
@@ -37,19 +39,31 @@ export function Assistant() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open, tab])
 
-  function submit(event: FormEvent) {
+  async function send(text: string) {
+    const history = [...lines, { role: 'user' as const, text }].slice(-MAX_TURNS)
+    setLines(history)
+    setThinking(true)
+    setFailure(undefined)
+    try {
+      const { text: answer } = await api<{ text: string }>('/assistant/chat', {
+        method: 'POST',
+        body: { messages: history.map(line => ({ role: line.role, content: line.text })) },
+      })
+      setLines(current => [...current, { role: 'assistant', text: answer }])
+    } catch (error) {
+      setFailure(error)
+    } finally {
+      setThinking(false)
+    }
+  }
+
+  async function submit(event: FormEvent) {
     event.preventDefault()
     const text = draft.trim()
-    if (!text) return
+    if (!text || thinking) return
     setDraft('')
     if (tab === 'assistantFind') { setOpen(false); go(`/library/mine?q=${encodeURIComponent(text)}`); return }
-    setLines(current => [...current, { role: 'user', text }])
-    setThinking(true)
-    window.clearTimeout(reply.current)
-    reply.current = window.setTimeout(() => {
-      setThinking(false)
-      setLines(current => [...current, { role: 'assistant', text: t('assistantPending') }])
-    }, 700)
+    await send(text)
   }
 
   function action(path: string) { setOpen(false); go(path) }
@@ -69,8 +83,11 @@ export function Assistant() {
         <div className="assistant-pane" key={tab}>
           {tab === 'assistantChat' && <div className="assistant-log" aria-live="polite">
             {lines.length === 0 && !thinking ? <p className="assistant-greeting">{t('assistantGreeting')}</p>
-              : lines.map((line, i) => <p key={i} className={`bubble ${line.role}`}>{line.text}</p>)}
-            {thinking && <p className="bubble assistant typing" aria-label="…"><span /><span /><span /></p>}
+              : lines.map((line, i) => line.role === 'assistant'
+                ? <div key={i} className="bubble assistant"><MarkdownPreview content={line.text} /></div>
+                : <p key={i} className="bubble user">{line.text}</p>)}
+            {thinking && <p className="bubble assistant typing" aria-label={t('assistantThinking')}><span /><span /><span /></p>}
+            {failure != null && <p className="bubble assistant" role="alert">{errorMessage(failure, t, lang)}</p>}
           </div>}
           {tab === 'assistantFind' && <p className="assistant-greeting">{t('assistantFindHint')}</p>}
           {tab === 'assistantActions' && <div className="assistant-actions">
@@ -81,7 +98,7 @@ export function Assistant() {
       </div>
       {tab !== 'assistantActions' && <form className="assistant-input" onSubmit={submit}>
         <input ref={input} value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('assistantAsk')} aria-label={t('assistantAsk')} />
-        <button type="submit" aria-label={t('assistantSend')} disabled={!draft.trim()}><Send size={16} /></button>
+        <button type="submit" aria-label={t('assistantSend')} disabled={!draft.trim() || thinking}><Send size={16} /></button>
       </form>}
     </section>
     <button ref={orb} type="button" className="assistant-orb" aria-expanded={open} aria-label={open ? t('assistantClose') : t('assistantOpen')} onClick={() => setOpen(value => !value)}>

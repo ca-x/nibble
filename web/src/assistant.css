@@ -36,6 +36,9 @@
 .bubble { max-width: 85%; padding: .5rem .75rem; border-radius: 14px; overflow-wrap: anywhere; }
 .bubble.user { justify-self: end; background: var(--accent-control); color: var(--on-accent); transform-origin: bottom right; }
 .bubble.assistant { justify-self: start; background: var(--muted-surface); transform-origin: bottom left; }
+/* Replies render as Markdown, so undo the preview's own padding and keep code readable. */
+.bubble.assistant .markdown { padding: 0; font-size: .9375rem; }
+.bubble.assistant .markdown pre { font-size: .8125rem; }
 .bubble.typing { display: inline-flex; gap: .3rem; align-items: center; min-height: 2.1rem; }
 .bubble.typing span { width: .4rem; height: .4rem; border-radius: 50%; background: var(--muted); }
 .assistant-actions { display: grid; gap: .5rem; }

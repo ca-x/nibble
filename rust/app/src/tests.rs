@@ -13,8 +13,11 @@ use tower::ServiceExt;
 
 use crate::{App, config::Config, db, gists, reconcile, router, transport};
 
+mod ai_settings;
+mod assistant;
 mod history;
 mod identity_brand;
+mod mcp;
 mod search;
 
 pub(super) async fn fixture() -> anyhow::Result<(TempDir, App)> {

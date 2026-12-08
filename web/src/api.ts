@@ -117,7 +117,9 @@ export function archiveUrl(id: string, revision?: string) {
   return `/api${gistApi(id)}/archive${revision ? `?revision=${encodeURIComponent(revision)}` : ''}`
 }
 export type AiProviderOption = { id: string; requires_key: boolean }
-export type AiSettings = { provider: string | null; base_url: string | null; has_key: boolean; revision: string; providers: AiProviderOption[] }
+export type AiSettings = { provider: string | null; base_url: string | null; has_key: boolean; model: string | null; revision: string; providers: AiProviderOption[] }
+export type AiModel = { id: string; owned_by?: string; created?: number; context?: number; output?: number }
+export type AiModelList = { provider: string; models: AiModel[] }
 export type SearchModelStatus = { id: 'minilm' | 'qwen3'; label: string; dimension: number; total_bytes: number; downloaded_bytes: number; installed: boolean }
 export type SearchSettings = {
   backend: 'auto' | 'ollama' | 'local' | 'provider' | 'off'
