@@ -281,6 +281,65 @@ impl Embeddings {
             .clone()
     }
 
+    pub(super) async fn ensure_installed(
+        &self,
+        model: LocalModel,
+        source: ModelSource,
+        root: &Path,
+    ) -> Result<()> {
+        let package = models::package(model);
+        if package.installed(root).await? {
+            return Ok(());
+        }
+        let _guard = self.starting.lock().await;
+        if package.installed(root).await? {
+            return Ok(());
+        }
+        let current = self.download();
+        if current.state == "downloading" {
+            return Ok(());
+        }
+        *self
+            .download
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Download {
+            state: "downloading",
+            downloaded: 0,
+            error: None,
+        };
+        let status = self.download.clone();
+        let root = root.to_owned();
+        tokio::spawn(async move {
+            let progress_status = status.clone();
+            let progress = move |n: u64| {
+                progress_status
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .downloaded = n;
+            };
+            let result = package.install(&root, source, &progress).await;
+            let mut state = status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *state = match result {
+                Ok(_) => Download {
+                    state: "ready",
+                    downloaded: package.total_bytes(),
+                    error: None,
+                },
+                Err(error) => {
+                    tracing::warn!(error = %format!("{error:#}"), "embedding model download failed");
+                    Download {
+                        state: "error",
+                        downloaded: state.downloaded,
+                        error: Some(format!("{error:#}")),
+                    }
+                }
+            };
+        });
+        Ok(())
+    }
+
     pub(super) async fn embed(&self, input: &[&str]) -> Result<Vec<Vec<f32>>> {
         let vectors = match &self.config.backend {
             Backend::Ollama { endpoint } => self.ollama(endpoint, input).await?,
@@ -322,48 +381,7 @@ impl Embeddings {
         let package = models::package(model);
         if !package.installed(root).await? {
             // Start one detached download; it survives the projection build timeout and resumes.
-            let _guard = self.starting.lock().await;
-            let current = self.download();
-            if current.state != "downloading" {
-                *self
-                    .download
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Download {
-                    state: "downloading",
-                    downloaded: 0,
-                    error: None,
-                };
-                let status = self.download.clone();
-                let root = root.to_owned();
-                tokio::spawn(async move {
-                    let progress_status = status.clone();
-                    let progress = move |n: u64| {
-                        progress_status
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .downloaded = n;
-                    };
-                    let result = package.install(&root, source, &progress).await;
-                    let mut state = status
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *state = match result {
-                        Ok(_) => Download {
-                            state: "ready",
-                            downloaded: package.total_bytes(),
-                            error: None,
-                        },
-                        Err(error) => {
-                            tracing::warn!(error = %format!("{error:#}"), "embedding model download failed");
-                            Download {
-                                state: "error",
-                                downloaded: state.downloaded,
-                                error: Some(format!("{error:#}")),
-                            }
-                        }
-                    };
-                });
-            }
+            self.ensure_installed(model, source, root).await?;
             bail!("local embedding model is not installed yet");
         }
         let dir = package.ready_dir(root);

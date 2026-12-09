@@ -312,6 +312,7 @@ const text = {
   localModel: ['Built-in model', '内置模型'], modelSource: ['Download source', '下载来源'],
   embedPrivate: ['Include private snippets', '包含私有片段'], embedPrivateHint: ['Private and unlisted snippets appear only in semantic search for their owner.', '私有和不公开片段只出现在其所有者的语义搜索中。'],
   modelDownloading: ['Downloading model:', '正在下载模型：'], modelDownloadFailed: ['Model download failed:', '模型下载失败：'], modelInstalled: ['Installed', '已安装'],
+  downloadModel: ['Download', '下载'],
   assistant: ['Assistant', '助手'], assistantOpen: ['Open assistant', '打开助手'], assistantClose: ['Close assistant', '关闭助手'],
   assistantChat: ['Chat', '对话'], assistantFind: ['Find', '查找'], assistantActions: ['Actions', '快捷操作'],
   assistantGreeting: ['Hi, how can I help?', '你好，有什么可以帮你？'], assistantAsk: ['Ask anything…', '随便问点什么…'], assistantSend: ['Send', '发送'],

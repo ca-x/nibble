@@ -119,6 +119,13 @@ impl Search {
         self.semantic().map(|semantic| semantic.download())
     }
 
+    pub(crate) async fn ensure_active_model_installed(&self) -> anyhow::Result<()> {
+        let Some(semantic) = self.semantic() else {
+            return Ok(());
+        };
+        semantic.ensure_installed().await
+    }
+
     pub(super) async fn rank(
         &self,
         app: &crate::App,

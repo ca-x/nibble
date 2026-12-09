@@ -557,6 +557,35 @@ pub(crate) async fn snapshot(app: &App, row: &gist::Model) -> Result<BTreeMap<St
     text.ok_or_else(|| Error::conflict("This snippet contains binary files. Use Git to edit it."))
 }
 
+/// Restricted snippet lookup for the assistant. Only the signed-in user's own
+/// snippets are exposed, never another user's private or unlisted content.
+pub(crate) async fn assistant_search(app: &App, user: &User, query: &str) -> Result<Value> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(json!({"gists": [], "total": 0}));
+    }
+    let search_query = search::Query::new(trimmed);
+    let rows = gist::Entity::find()
+        .filter(query_visible())
+        .filter(gist::Column::OwnerId.eq(&user.id))
+        .order_by_desc(gist::Column::UpdatedAt)
+        .limit(50)
+        .all(&app.db)
+        .await?;
+    let gists = rows
+        .into_iter()
+        .filter(|row| search_query.matches(row))
+        .take(5)
+        .map(|row| {
+            json!({
+                "id": row.id,
+                "title": row.title,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"gists": gists, "total": gists.len()}))
+}
+
 async fn list(
     State(app): State<App>,
     headers: HeaderMap,

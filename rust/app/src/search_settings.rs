@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     extract::{Path as UrlPath, State},
     http::HeaderMap,
-    routing::{delete, get},
+    routing::{delete, get, post},
 };
 use sea_orm::{DatabaseConnection, EntityTrait, Set, entity::prelude::*, sea_query::OnConflict};
 use serde::{Deserialize, Serialize};
@@ -135,6 +135,7 @@ pub(crate) async fn apply(app: &App) -> anyhow::Result<()> {
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/admin/search", get(show).put(update))
+        .route("/api/admin/search/model/install", post(install))
         .route("/api/admin/search/models/{model}", delete(remove))
 }
 
@@ -301,5 +302,58 @@ async fn remove(
         .await;
     app.search.reconfigure(config)?;
     result?;
+    let saved = current(&app.db).await?;
+    Ok(Json(view(&app, saved).await?))
+}
+
+#[derive(Deserialize)]
+struct Install {
+    #[serde(default)]
+    backend: Option<String>,
+    #[serde(default)]
+    local_model: Option<String>,
+    #[serde(default)]
+    model_source: Option<String>,
+}
+
+async fn install(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<Install>,
+) -> AppResult<Json<View>> {
+    administrator(&app, &headers).await?;
+    let _guard = app.writer.lock().await;
+    let saved = current(&app.db).await?;
+    if app.config.search_embeddings.is_some() {
+        return Err(Error::bad(
+            "The configuration file sets the search backend. Edit it there and restart Nibble.",
+        ));
+    }
+    let backend = input.backend.as_deref().unwrap_or(&saved.backend);
+    let model = LocalModel::parse(input.local_model.as_deref().unwrap_or(&saved.local_model))
+        .map_err(|error| Error::bad(format!("{error:#}")))?;
+    let source = ModelSource::parse(input.model_source.as_deref().unwrap_or(&saved.model_source))
+        .map_err(|error| Error::bad(format!("{error:#}")))?;
+    if backend == "local" {
+        let ai = crate::ai_settings::current(&app.db).await?;
+        let next = Model {
+            local_model: model.id().to_owned(),
+            model_source: source.id().to_owned(),
+            ..saved.clone()
+        };
+        let resolved =
+            resolve(&app.config, &next, &ai).map_err(|error| Error::bad(format!("{error:#}")))?;
+        app.search.reconfigure(resolved)?;
+        Entity::update(ActiveModel {
+            id: sea_orm::ActiveValue::Unchanged(INSTANCE),
+            local_model: Set(next.local_model.clone()),
+            model_source: Set(next.model_source.clone()),
+            ..Default::default()
+        })
+        .exec(&app.db)
+        .await?;
+    }
+    app.search.ensure_active_model_installed().await?;
+    let saved = current(&app.db).await?;
     Ok(Json(view(&app, saved).await?))
 }

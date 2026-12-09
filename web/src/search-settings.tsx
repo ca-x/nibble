@@ -1,7 +1,7 @@
 import { Button } from '@cloudflare/kumo/components/button'
 import { Input } from '@cloudflare/kumo/components/input'
 import { Switch } from '@cloudflare/kumo/components/switch'
-import { Trash2 } from 'lucide-react'
+import { Download, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from './api'
@@ -70,6 +70,18 @@ function SearchForm({ settings, update, saved, unsaved }: { settings: SearchSett
     })
   }
 
+  async function install(model: SearchModelStatus) {
+    setBusy(true)
+    setError(undefined)
+    unsaved()
+    try {
+      update(await api<SearchSettings>('/admin/search/model/install', { method: 'POST', body: {
+        backend, local_model: model.id, model_source: source,
+      } }))
+      saved()
+    } catch (failure) { setError(failure) } finally { setBusy(false) }
+  }
+
   const download = settings.download
   return <form className="setting-group setting-form" aria-labelledby="search-settings-title" aria-busy={busy} onSubmit={event => void save(event)}>
     <h3 id="search-settings-title">{t('semanticSearch')}</h3>
@@ -113,6 +125,7 @@ function SearchForm({ settings, update, saved, unsaved }: { settings: SearchSett
     {download?.state === 'error' && <p className="quiet" role="alert">{t('modelDownloadFailed')} {download.error}</p>}
     <ul className="setting-list" aria-label={t('localModel')}>
       {settings.models.map(model => <li key={model.id}><div><strong>{model.label}</strong><small>{model.installed ? t('modelInstalled') : `${size(model.downloaded_bytes)} / ${size(model.total_bytes)}`}</small></div>
+        {!model.installed && <Button className="button" type="button" disabled={disabled || downloading(settings, model)} onClick={() => void install(model)}><Download size={16} aria-hidden="true" />{t('downloadModel')}</Button>}
         {model.downloaded_bytes > 0 && <Button variant="secondary-destructive" className="button danger-text" type="button" disabled={busy || downloading(settings, model)} onClick={() => remove(model)}><Trash2 size={16} aria-hidden="true" />{t('delete')}</Button>}
       </li>)}
     </ul>

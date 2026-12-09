@@ -187,6 +187,23 @@ async fn assistant_chat_requires_a_session() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The administration page has an explicit install action for local search models.
+#[test]
+fn semantic_search_has_an_explicit_model_install_api() -> anyhow::Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let settings = fs::read_to_string(root.join("src/search_settings.rs"))?;
+    assert!(
+        settings.contains(".route(\"/api/admin/search/model/install\", post(install))"),
+        "the local model needs an explicit administrator install route"
+    );
+    assert!(settings.contains("async fn install("));
+    assert!(settings.contains("ensure_active_model_installed"));
+    let frontend = fs::read_to_string(root.join("../../web/src/search-settings.tsx"))?;
+    assert!(frontend.contains("/admin/search/model/install"));
+    assert!(frontend.contains("downloadModel"));
+    Ok(())
+}
+
 /// PORTING.md: unlisted snippets stay out of public lists but open by link.
 #[tokio::test]
 async fn unlisted_links_work_while_public_lists_stay_clean() -> anyhow::Result<()> {

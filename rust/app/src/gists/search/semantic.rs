@@ -98,6 +98,17 @@ impl Semantic {
         self.provider.download()
     }
 
+    pub(super) async fn ensure_installed(&self) -> anyhow::Result<()> {
+        match &self.provider.config.backend {
+            super::embedding::Backend::Local {
+                model,
+                source,
+                root,
+            } => self.provider.ensure_installed(*model, *source, root).await,
+            _ => Ok(()),
+        }
+    }
+
     pub(super) async fn rank(
         self: &Arc<Self>,
         app: &App,

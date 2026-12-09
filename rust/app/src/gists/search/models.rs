@@ -49,6 +49,12 @@ impl ModelSource {
             _ => bail!("search.model-source must be huggingface or modelscope"),
         }
     }
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Huggingface => "huggingface",
+            Self::Modelscope => "modelscope",
+        }
+    }
     fn base(self) -> Result<Url> {
         let (env, default) = match self {
             Self::Huggingface => ("NIBBLE_HF_ENDPOINT", "https://huggingface.co/"),
