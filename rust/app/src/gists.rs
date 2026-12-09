@@ -3,6 +3,7 @@ mod search;
 
 pub(crate) use search::{
     Download, EMBEDDING_PROVIDERS, EmbeddingConfig, KEYLESS_PROVIDERS, Search, models,
+    supports_embeddings,
 };
 
 use std::collections::BTreeMap;

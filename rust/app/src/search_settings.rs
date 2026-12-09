@@ -83,7 +83,7 @@ pub(crate) fn resolve(
     if let Some(file) = &app_config.search_embeddings {
         return Ok(Some(file.clone()));
     }
-    Ok(match saved.backend.as_str() {
+    let semantic = match saved.backend.as_str() {
         "local" => Some(EmbeddingConfig::local(
             LocalModel::parse(&saved.local_model)?,
             ModelSource::parse(&saved.model_source)?,
@@ -115,8 +115,34 @@ pub(crate) fn resolve(
             )?),
             _ => None,
         },
+        "auto" => {
+            // With an assistant configured, the saved AI provider also gives
+            // ordinary code search a semantic backend. The embedding model is
+            // explicit: reusing the chat model would silently reindex on every
+            // model change and would not all providers expose embeddings.
+            match (
+                crate::ai_settings::provider(app_config, ai)?,
+                &saved.ai_model,
+            ) {
+                (Some(provider), Some(model))
+                    if crate::gists::supports_embeddings(&provider.name)
+                        && !model.trim().is_empty() =>
+                {
+                    Some(EmbeddingConfig::provider(
+                        &provider.name,
+                        provider.base_url,
+                        provider.api_key,
+                        model.clone(),
+                        false,
+                        DEFAULT_MIN_SIMILARITY,
+                    )?)
+                }
+                _ => None,
+            }
+        }
         _ => None,
-    })
+    };
+    Ok(semantic)
 }
 
 /// Applies saved settings at startup. A bad row degrades to keyword search.

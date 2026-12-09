@@ -204,6 +204,22 @@ fn semantic_search_has_an_explicit_model_install_api() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Semantic search via the assistant provider is strictly opt-in.
+#[test]
+fn assistant_provider_search_requires_configuration() -> anyhow::Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let settings = fs::read_to_string(root.join("src/search_settings.rs"))?;
+    assert!(
+        settings.contains("match (\n                crate::ai_settings::provider(app_config, ai)?,\n                &saved.ai_model,\n            )"),
+        "automatic provider search must require both provider and embedding model"
+    );
+    assert!(
+        settings.contains("crate::gists::supports_embeddings(&provider.name)"),
+        "automatic provider search must verify embedding support"
+    );
+    Ok(())
+}
+
 /// PORTING.md: unlisted snippets stay out of public lists but open by link.
 #[tokio::test]
 async fn unlisted_links_work_while_public_lists_stay_clean() -> anyhow::Result<()> {

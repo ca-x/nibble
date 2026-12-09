@@ -105,9 +105,13 @@ async fn tool_context(
         if query.is_empty() {
             continue;
         }
-        let reply = crate::gists::assistant_search(app, user, query)
-            .await
-            .ok()?;
+        let reply = match crate::gists::assistant_search(app, user, query).await {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::debug!(message = error.message(), "assistant snippet search failed");
+                continue;
+            }
+        };
         let snippets = reply
             .get("gists")
             .and_then(serde_json::Value::as_array)

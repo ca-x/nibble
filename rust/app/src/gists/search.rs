@@ -4,7 +4,9 @@ mod native;
 mod semantic;
 
 pub(crate) use embedding::Download;
-pub(crate) use embedding::{EMBEDDING_PROVIDERS, EmbeddingConfig, KEYLESS_PROVIDERS};
+pub(crate) use embedding::{
+    EMBEDDING_PROVIDERS, EmbeddingConfig, KEYLESS_PROVIDERS, supports_embeddings,
+};
 pub(super) use semantic::Status;
 
 use std::{
