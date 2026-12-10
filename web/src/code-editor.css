@@ -26,6 +26,8 @@
 }
 
 .snippet-code-editor .cm-gutters {
+  align-self: stretch;
+  block-size: auto;
   background: var(--code-gutter);
   color: var(--muted);
   border-inline-end: 1px solid var(--rule);

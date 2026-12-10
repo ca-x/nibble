@@ -23,14 +23,14 @@ The screenshots show `v0.1.0`.
 
 ## Run with Docker
 
-Run the `v0.3.10` image from GitHub Container Registry.
+Run the `v0.3.11` image from GitHub Container Registry.
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.3.10
+  ghcr.io/ca-x/nibble:v0.3.11
 ```
 
 Open `http://localhost:6157`. The first local account becomes the administrator. Remove the `2222` port mapping and set `OG_SSH_GIT_ENABLED=disabled` if you only use Git over HTTP. The `latest` tag tracks the latest stable GitHub release.
