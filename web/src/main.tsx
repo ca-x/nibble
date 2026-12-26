@@ -1,7 +1,7 @@
 import { Input } from '@cloudflare/kumo/components/input'
 import { Button, LinkButton } from '@cloudflare/kumo/components/button'
 import { DropdownMenu } from '@cloudflare/kumo/components/dropdown'
-import { StrictMode, useEffect, useRef, useState } from 'react'
+import { lazy, StrictMode, Suspense, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Code2, Command, Compass, Eye, EyeOff, GitFork, LibraryBig, ListTree, LogOut, Plus, Search, Settings2, Star, X } from 'lucide-react'
@@ -10,17 +10,18 @@ import { api, preferredName } from './api'
 import type { Scope, Session, User } from './api'
 import { MfaForm, PasskeySignIn } from './auth/passkeys'
 import { Discovery, discoveryPath, GistDiscovery, UserDiscovery } from './discovery'
-import { Editor } from './editor'
 import { PreferenceProvider, usePreferences } from './preferences'
 import { SharePage, shareRequest } from './share'
 import { isShareDocument } from './share-link'
-import { Settings } from './settings'
 import { ButtonLink, Avatar, Empty, ErrorNote, Loading, ThemeButton, useResource } from './ui'
 import { Embed } from './embed'
-import { Assistant } from './assistant'
 import { Library, libraryScope, scopeLabels } from './workspace'
 import './styles.css'
 import './interaction.css'
+
+const Assistant = lazy(() => import('./assistant').then(module => ({ default: module.Assistant })))
+const Settings = lazy(() => import('./settings').then(module => ({ default: module.Settings })))
+const Editor = lazy(() => import('./editor').then(module => ({ default: module.Editor })))
 
 const navItems = [
   { name: 'mine', icon: LibraryBig },
@@ -37,6 +38,10 @@ function Brand({ name = 'Nibble', logo = '/nibble.png' }: { name?: string; logo?
 function SearchBox({ defaultValue, scope }: { defaultValue: string; scope: Scope }) {
   const { t } = usePreferences()
   const [query, setQuery] = useState(defaultValue)
+  const [params] = useSearchParams()
+  const inLibrary = useMatch('/library/:scope')
+  const inDetail = useMatch('/gists/:id')
+  useEffect(() => setQuery(defaultValue), [defaultValue])
   const go = useNavigate()
   const input = useRef<HTMLInputElement>(null)
   const mac = navigator.userAgent.toLowerCase().includes('mac')
@@ -58,17 +63,34 @@ function SearchBox({ defaultValue, scope }: { defaultValue: string; scope: Scope
     return () => document.removeEventListener('keydown', shortcut)
   }, [])
 
-  function search(event: FormEvent) {
-    event.preventDefault()
-    go(`/library/${scope}${query.trim() ? `?${new URLSearchParams({ q: query.trim() })}` : ''}`)
-    input.current?.blur()
+  function search(text: string) {
+    const next = new URLSearchParams()
+    if (inLibrary || inDetail) {
+      for (const key of ['topic', 'owner', 'sort']) {
+        const value = params.get(key)
+        if (value && !(key === 'sort' && !text && value === 'relevance')) next.set(key, value)
+      }
+    }
+    if (text) next.set('q', text)
+    go(`/library/${scope}${next.size ? `?${next}` : ''}`)
   }
 
-  return <form role="search" className="app-search" onSubmit={search}>
-    <label><Search size={17} aria-hidden="true" /><span className="sr-only">{t('search')}</span><Input ref={input} name="q" type="search" value={query} onChange={event => setQuery(event.target.value)} aria-label={t('search')} placeholder={t('search')} maxLength={200} /></label>
+  return <form role="search" className="app-search" onSubmit={event => {
+    event.preventDefault()
+    search(query.trim())
+    if (window.matchMedia('(max-width: 57rem)').matches) input.current?.blur()
+  }}>
+    <label><Search size={17} aria-hidden="true" /><span className="sr-only">{t('search')}</span><Input ref={input} name="q" type="search" value={query} onKeyDown={event => {
+      if (event.key !== 'ArrowDown' || event.nativeEvent.isComposing || query.trim() !== defaultValue) return
+      const row = document.querySelector<HTMLElement>('.snippet-row')
+      if (row) {
+        event.preventDefault()
+        row.focus()
+      }
+    }} onChange={event => setQuery(event.target.value)} aria-label={t('search')} placeholder={t('search')} maxLength={200} /></label>
     {query ? <Button variant="ghost" shape="square" className="icon-button" aria-label={t('clearSearch')} title={t('clearSearch')} type="button" onClick={() => {
       setQuery('')
-      if (defaultValue) go(`/library/${scope}`)
+      if (defaultValue) search('')
       input.current?.focus()
     }}><X size={16} aria-hidden="true" /></Button> : <kbd aria-hidden="true">{mac ? <Command size={11} /> : 'Ctrl'} K</kbd>}
   </form>
@@ -81,7 +103,7 @@ function Header({ user, onLogout, scope, searchValue, name, logo }: { user: User
   return <>
     <header className="app-header">
       <Brand name={name} logo={logo} />
-      <SearchBox key={searchValue} defaultValue={searchValue} scope={scope} />
+      <SearchBox defaultValue={searchValue} scope={scope} />
       <div className="header-actions">
         <ThemeButton />
         <ButtonLink variant="primary" className="button new-snippet" to={user ? '/new' : '/signin?next=%2Fnew'} aria-label={t('new')} title={t('new')}><Plus size={19} aria-hidden="true" /><span className="new-snippet-label">{t('new')}</span></ButtonLink>
@@ -292,7 +314,7 @@ function App() {
     <div className={`app-grid${settings ? ' settings-active' : ''}${prefs.sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
       <Sidebar session={session.data} scope={scope} settings={settings} />
       <main id="main-content" className="app-main" tabIndex={-1}>
-        {session.loading && !session.data ? <Loading /> : <Routes>
+        {session.loading && !session.data ? <Loading /> : <Suspense fallback={<Loading />}><Routes>
           <Route path="/" element={<Library session={session.data} />} />
           <Route path="/library/:scope" element={<Library session={session.data} />} />
           <Route path={`${discoveryPath}/:section?`} element={<Discovery />} />
@@ -305,10 +327,10 @@ function App() {
           <Route path="/settings" element={<Settings session={session.data} onUser={setUser} refresh={session.refresh} />} />
           <Route path="/settings/:page" element={<Settings session={session.data} onUser={setUser} refresh={session.refresh} />} />
           <Route path="*" element={<Empty icon={<Search size={26} />} title={t('notFound')}><ButtonLink className="button" to="/">{t('back')}</ButtonLink></Empty>} />
-        </Routes>}
+        </Routes></Suspense>}
       </main>
     </div>
-    {session.data?.ai_enabled && <Assistant />}
+    {session.data?.ai_enabled && <Suspense fallback={null}><Assistant /></Suspense>}
   </div>
 }
 

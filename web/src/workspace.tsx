@@ -1,7 +1,7 @@
 import { DropdownMenu } from '@cloudflare/kumo/components/dropdown'
 import { Button } from '@cloudflare/kumo/components/button'
-import { Archive, ArrowLeft, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Code2, Download, FileCode2, GitCommitHorizontal, GitFork, History, LibraryBig, Link2, MessageSquare, MoreHorizontal, Pencil, Plus, Search, Star, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Archive, ArrowLeft, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Code2, Copy, Download, FileCode2, GitCommitHorizontal, GitFork, History, LibraryBig, Link2, LockKeyhole, MessageSquare, MoreHorizontal, Pencil, Plus, Search, Star, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { FormEvent, RefObject } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, archiveUrl, gistApi, preferredName } from './api'
@@ -10,7 +10,7 @@ import { GitLabLinkDialog } from './gitlab-settings'
 import type { Comment, Gist, GistInput, GistListing, GistSummary, GitHubStatus, GitLabLink, GitLabStatus, Revision, RevisionDiff, Scope, SearchMatch, Session } from './api'
 import { CodeBlock } from './code-block'
 import { userPath } from './discovery'
-import { BinaryPanel, FilePanel, filePreviewKind, filenameLanguage } from './files'
+import { BinaryPanel, FileCode, FilePanel, filePreviewKind, filenameLanguage } from './files'
 import { applyTaskChange } from './markdown-task'
 import type { TaskChange } from './markdown-task'
 import { usePreferences } from './preferences'
@@ -28,12 +28,14 @@ export function libraryScope(scope: string | null | undefined, session: Session 
     : session?.user ? 'mine' : 'public'
 }
 
-function SnippetRow({ gist, href, selected }: { gist: GistSummary; href: string; selected: boolean }) {
+function SnippetRow({ gist, href, selected, preview }: { gist: GistSummary; href: string; selected: boolean; preview: boolean }) {
   const { t, date } = usePreferences()
   const language = filenameLanguage(gist.preview_filename)
   const author = preferredName(gist.owner, gist.owner_display_name)
-  return <Link className={`snippet-row${selected ? ' selected' : ''}`} to={href} aria-current={selected ? 'page' : undefined}>
-    <div className="snippet-title"><FileCode2 size={17} aria-hidden="true" /><span>{gist.title}</span></div>
+  return <Link className={`snippet-row${selected || preview ? ' selected' : ''}`} to={href} aria-current={selected ? 'page' : undefined}>
+    <div className="snippet-title"><FileCode2 size={17} aria-hidden="true" /><span>{gist.title}</span>
+      {gist.visibility !== 'public' && (gist.visibility === 'private' ? <LockKeyhole size={14} aria-label={t('private')} /> : <Link2 size={14} aria-label={t('unlisted')} />)}
+    </div>
     <p>{gist.description || gist.preview_filename || author}</p>
     <div className="snippet-meta">
       {language ? <span><i className={`language-dot language-dot--${language.color}`} aria-hidden="true" />{language.name}</span> : <span>{author}</span>}
@@ -63,6 +65,51 @@ function SearchMatches({ gist, matches, detailQuery, selected }: { gist: GistSum
   </ul>
 }
 
+const compactLibrary = window.matchMedia('(max-width: 57rem)')
+function watchLayout(update: () => void) {
+  compactLibrary.addEventListener('change', update)
+  return () => compactLibrary.removeEventListener('change', update)
+}
+
+// Only render the authorized list excerpt here. Do not load Git, grammars or rich previews on hover.
+function SnippetPreview({ gist, href }: { gist: GistSummary; href: string }) {
+  const { t, time } = usePreferences()
+  const [copied, setCopied] = useState(false)
+  const [error, setError] = useState<unknown>()
+  const filename = gist.preview_filename
+  const content = gist.preview
+  // The server projects the first 900 Unicode scalars. At the limit, assume truncation.
+  const partial = content && Array.from(content).length >= 900
+  return <article className="detail-screen snippet-preview">
+    <header className="detail-head">
+      <div className="detail-main">
+        <div className="detail-owner"><Avatar username={gist.owner} small />{preferredName(gist.owner, gist.owner_display_name)}</div>
+        <h2>{gist.title}</h2>
+        {gist.description && <p className="detail-description">{gist.description}</p>}
+      </div>
+      <ButtonLink variant="primary" className="button primary" to={href}>{t('openSnippet')}<ChevronRight size={16} aria-hidden="true" /></ButtonLink>
+    </header>
+    <div className="detail-meta">
+      <VisibilityLabel visibility={gist.visibility} archived={gist.archived} />
+      <time dateTime={gist.updated_at}>{t('updated')} {time(gist.updated_at)}</time>
+      {gist.topics.map(topic => <span key={topic}>#{topic}</span>)}
+    </div>
+    <div className="preview-caption">{t('preview')}<span>{t('files')} · {gist.file_count}</span></div>
+    <section className="file-panel">
+      {filename && <div className="file-bar">
+        <h3><FileCode2 size={17} aria-hidden="true" /><span>{filename}</span></h3>
+        {partial ? <span>{t('startOnly')}</span> : content && <Button size="sm" variant="ghost" className="button subtle small" onClick={async () => {
+          setError(undefined)
+          try { await copyText(content); setCopied(true) } catch (failure) { setError(failure) }
+        }}><Copy size={15} aria-hidden="true" /><span role="status">{t(copied ? 'copied' : 'copy')}</span></Button>}
+      </div>}
+      {error != null && <ErrorNote error={error} />}
+      {filename && content ? <FileCode plain filename={filename} content={content} /> : <p className="file-empty">{t('noExcerpt')}</p>}
+    </section>
+    <footer><kbd>↑</kbd><kbd>↓</kbd>{t('switchPreview')}<kbd>Enter</kbd>{t('openSnippet')}</footer>
+  </article>
+}
+
 export function Library({ session }: { session: Session | undefined }) {
   const { t, lang } = usePreferences()
   const { id, scope: routeScope } = useParams()
@@ -78,8 +125,31 @@ export function Library({ session }: { session: Session | undefined }) {
   if (topic) filters.set('topic', topic)
   if (owner) filters.set('owner', owner)
   if (order !== 'relevance' && (query || order !== 'recent')) filters.set('sort', order)
-  const list = useResource<GistListing>(`/gists?${filters}`)
+  const compact = useSyncExternalStore(watchLayout, () => compactLibrary.matches)
+  const list = useResource<GistListing>(compact && id ? null : `/gists?${filters}`)
   const listData = list.data?.gists ?? []
+  const [previewId, setPreviewId] = useState<string>()
+  const listRef = useRef<HTMLUListElement>(null)
+  // Passing over other rows on the way to Copy should not swap the preview.
+  const hoverTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), [list.data, compact, id])
+  useEffect(() => {
+    if (compact || id) return
+    function startPreview(event: KeyboardEvent) {
+      if (event.target !== document.body || event.altKey || event.ctrlKey || event.metaKey) return
+      const row = listRef.current?.querySelector<HTMLAnchorElement>('.snippet-row.selected')
+      if (!row) return
+      if (event.key === 'Enter') row.click()
+      else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        const sibling = event.key === 'ArrowDown' ? row.parentElement?.nextElementSibling : row.parentElement?.previousElementSibling
+        ;(sibling?.querySelector<HTMLAnchorElement>('.snippet-row') ?? row).focus()
+      }
+    }
+    document.addEventListener('keydown', startPreview)
+    return () => document.removeEventListener('keydown', startPreview)
+  }, [compact, id])
+  const preview = compact || id ? undefined : listData.find(row => row.id === previewId) ?? listData[0]
   const searchMode = query ? list.data?.search_mode : undefined
   const searchPending = searchMode === 'indexing' || searchMode === 'refreshing'
   const { refresh: refreshSearch, loading: searchLoading } = list
@@ -146,9 +216,24 @@ export function Library({ session }: { session: Session | undefined }) {
         <p>{t(query || topic ? 'noSearchHelp' : emptyMessage)}</p>
         {scope === 'mine' && session?.user && !query && !topic && <ButtonLink variant="primary" className="button primary" to="/new"><Plus size={16} aria-hidden="true" />{t('new')}</ButtonLink>}
       </Empty>}
-      {listData.length > 0 && <ul className="snippet-list">
-        {listData.map(gist => <li key={gist.id}>
-          <SnippetRow gist={gist} href={`/gists/${encodeURIComponent(gist.id)}?${detailQuery}`} selected={id === gist.id} />
+      {listData.length > 0 && <ul className="snippet-list" ref={listRef} onKeyDown={event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || !['ArrowDown', 'ArrowUp'].includes(event.key)) return
+        const links = Array.from(event.currentTarget.querySelectorAll('a'))
+        const index = links.indexOf(event.target as HTMLAnchorElement)
+        if (index < 0) return
+        event.preventDefault()
+        if (index === 0 && event.key === 'ArrowUp') document.querySelector<HTMLInputElement>('.app-search input')?.focus()
+        else links[index + (event.key === 'ArrowDown' ? 1 : -1)]?.focus()
+      }}>
+        {listData.map(gist => <li key={gist.id} onFocus={() => {
+          window.clearTimeout(hoverTimer.current)
+          if (preview) setPreviewId(gist.id)
+        }} onPointerEnter={event => {
+          if (preview && event.pointerType === 'mouse') {
+            hoverTimer.current = window.setTimeout(() => setPreviewId(gist.id), 120)
+          }
+        }} onPointerLeave={() => window.clearTimeout(hoverTimer.current)}>
+          <SnippetRow gist={gist} preview={preview === gist} href={`/gists/${encodeURIComponent(gist.id)}?${detailQuery}`} selected={id === gist.id} />
           {gist.matches && gist.matches.length > 0 && <SearchMatches gist={gist} matches={gist.matches} detailQuery={detailQuery} selected={id === gist.id} />}
         </li>)}
       </ul>}
@@ -159,7 +244,7 @@ export function Library({ session }: { session: Session | undefined }) {
       </nav>}
     </section>
     <section className="library-detail" aria-label={t('files')}>
-      {id ? <SnippetDetail key={id} id={id} session={session} back={gotoList} reloadList={list.refresh} /> : <Empty icon={<Code2 size={30} />} title={t('selectSnippet')}><p>{t('selectHelp')}</p></Empty>}
+      {id ? <SnippetDetail key={id} id={id} session={session} back={gotoList} reloadList={list.refresh} /> : preview && <SnippetPreview key={`${preview.id}:${preview.revision}`} gist={preview} href={`/gists/${encodeURIComponent(preview.id)}?${detailQuery}`} />}
     </section>
   </div>
 }
@@ -214,8 +299,9 @@ function SnippetDetail({ id, session, back, reloadList }: { id: string; session:
   const targetLine = Number.isSafeInteger(line) && line > 0 ? line : null
   const diffRevision = tab === 'history' && search.get('view') === 'diff' ? requestedRevision : undefined
   const previousDiff = useRef(diffRevision)
-  const older = useResource<Gist>(gist && revision ? `${path}/revisions/${encodeURIComponent(revision)}` : null)
-  const view = revision ? older : current
+  const historical = revision && revision !== gist?.revision
+  const older = useResource<Gist>(gist && historical ? `${path}/revisions/${encodeURIComponent(revision)}` : null)
+  const view = historical ? older : current
   const owned = Boolean(gist && session?.user?.username === gist.owner)
   const containsBinary = Boolean(gist?.binary_files?.length)
   const canEditTasks = gist && owned && session?.gist_write === true && tab === 'files' && !requestedRevision

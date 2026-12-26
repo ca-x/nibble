@@ -21,7 +21,7 @@ use crate::{
 };
 
 use super::{
-    Summary, active_row, can_show_owner, public_listing, public_owners, query_visible, summary,
+    Summary, active_row, can_show_owner, public_listing, public_owners, query_visible, summaries,
 };
 
 pub(super) fn routes() -> Router<App> {
@@ -373,11 +373,16 @@ async fn forks(
         .paginate(&app.db, PER_PAGE);
     let total = pages.num_items().await?;
     let index = page_index(query.page);
-    let mut gists = Vec::new();
-    if index < total.div_ceil(PER_PAGE) {
-        for row in pages.fetch_page(index).await? {
-            gists.push(summary(&app, &headers, user.as_ref(), row).await?);
-        }
-    }
+    let gists = if index < total.div_ceil(PER_PAGE) {
+        summaries(
+            &app,
+            &headers,
+            user.as_ref(),
+            pages.fetch_page(index).await?,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
     Ok(Json(ForksPage { gists, total }))
 }

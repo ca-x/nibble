@@ -1,5 +1,8 @@
 mod discovery;
 mod search;
+mod summaries;
+
+use summaries::{SummaryBatch, summaries};
 
 pub(crate) use search::{
     Download, EMBEDDING_PROVIDERS, EmbeddingConfig, KEYLESS_PROVIDERS, Search, models,
@@ -27,7 +30,7 @@ use uuid::Uuid;
 use crate::{
     App,
     auth::{self, User},
-    db::{self, account, comment, gist, github_link, star},
+    db::{self, account, comment, gist, star},
     error::{Error, Result},
     git::GitStore,
 };
@@ -428,97 +431,6 @@ fn origin(app: &App, headers: &HeaderMap) -> String {
         )
 }
 
-async fn summary(
-    app: &App,
-    headers: &HeaderMap,
-    user: Option<&User>,
-    row: gist::Model,
-) -> Result<Summary> {
-    let account = account::Entity::find_by_id(&row.owner_id)
-        .one(&app.db)
-        .await?
-        .ok_or_else(Error::missing)?;
-    let owner = account.username;
-    let owner_profile_visible = (row.visibility == "public" && !row.archived)
-        || can_show_owner(app, user, &row.owner_id).await?;
-    let stars = star::Entity::find()
-        .filter(star::Column::GistId.eq(&row.id))
-        .count(&app.db)
-        .await?;
-    let forks = gist::Entity::find()
-        .filter(query_visible())
-        .filter(gist::Column::ForkOf.eq(&row.id))
-        .filter(public_listing())
-        .count(&app.db)
-        .await?;
-    let (starred, github_id) = match user {
-        Some(user) => {
-            let starred = star::Entity::find_by_id((row.id.clone(), user.id.clone()))
-                .one(&app.db)
-                .await?
-                .is_some();
-            let github_id = github_link::Entity::find()
-                .filter(github_link::Column::GistId.eq(&row.id))
-                .filter(github_link::Column::AccountId.eq(&user.id))
-                .one(&app.db)
-                .await?
-                .map(|link| link.github_id);
-            (starred, github_id)
-        }
-        None => (false, None),
-    };
-    let origin = origin(app, headers);
-    let canonical = crate::transport::canonical_name(app, &row.owner_id, &row.id).await?;
-    let clone_name = canonical.as_deref().unwrap_or(&row.id);
-    let clone_url = format!("{origin}/git/{owner}/{clone_name}.git");
-    let named_path = canonical
-        .as_deref()
-        .map(|name| format!("/gists/by-name/{owner}/{name}"));
-    let ssh_url = (app.config.ssh_mode != "disabled").then(|| {
-        let parsed = url::Url::parse(&origin).ok();
-        let host = app
-            .config
-            .external_ssh_domain
-            .as_deref()
-            .or_else(|| parsed.as_ref().and_then(url::Url::host_str))
-            .unwrap_or("localhost");
-        let login = app.config.ssh_user.as_deref().unwrap_or("git");
-        format!(
-            "ssh://{login}@{host}:{}/{owner}/{clone_name}.git",
-            app.config.ssh_port
-        )
-    });
-    Ok(Summary {
-        version: row.updated_at.clone(),
-        id: row.id,
-        title: row.title,
-        description: row.description,
-        visibility: row.visibility,
-        topics: serde_json::from_value(row.topics)?,
-        owner,
-        owner_display_name: account.display_name,
-        owner_profile_visible,
-        updated_at: row.updated_at,
-        created_at: row.created_at,
-        archived: row.archived,
-        history_enabled: row.history_enabled,
-        stars,
-        forks,
-        file_count: row.file_count,
-        preview_filename: row.preview_filename,
-        preview: row.preview,
-        starred,
-        github_id,
-        revision: row.revision.unwrap_or_default(),
-        clone_url,
-        named_path,
-        ssh_url,
-        expires_at: row.expires_at,
-        fork_of: row.fork_of,
-        matches: Vec::new(),
-    })
-}
-
 pub(crate) async fn full(
     app: &App,
     headers: &HeaderMap,
@@ -527,7 +439,9 @@ pub(crate) async fn full(
 ) -> Result<Gist> {
     let (files, binary_files) = view(app, &row).await?;
     Ok(Gist {
-        summary: summary(app, headers, user, row).await?,
+        summary: SummaryBatch::load(app, headers, user, std::slice::from_ref(&row))
+            .await?
+            .summary(row)?,
         files,
         binary_files,
     })
@@ -689,12 +603,11 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
     if topic.is_none() && search_query.is_empty() {
         let pages = rows.paginate(&app.db, PAGE_SIZE as u64);
         let total = pages.num_items().await?;
-        let mut result = Vec::new();
-        if page < total.div_ceil(PAGE_SIZE as u64) {
-            for row in pages.fetch_page(page).await? {
-                result.push(summary(app, headers, user.as_ref(), row).await?);
-            }
-        }
+        let result = if page < total.div_ceil(PAGE_SIZE as u64) {
+            summaries(app, headers, user.as_ref(), pages.fetch_page(page).await?).await?
+        } else {
+            Vec::new()
+        };
         return Ok(Json(json!({"gists": result, "total": total})));
     }
     let topic_matches = |topics: &Value| {
@@ -704,63 +617,96 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
                 .is_some_and(|values| values.iter().any(|field| field.as_str() == Some(topic)))
         })
     };
+    let offset = (page as usize).saturating_mul(PAGE_SIZE);
+    if search_query.is_empty() {
+        // Topic membership is stored in JSON. Scan only IDs and topics, not every
+        // file's 48 KiB projection. Reapply the scope when fetching this page.
+        let ids = rows
+            .clone()
+            .select_only()
+            .columns([gist::Column::Id, gist::Column::Topics])
+            .into_tuple::<(String, Value)>()
+            .all(&app.db)
+            .await?
+            .into_iter()
+            .filter_map(|(id, topics)| topic_matches(&topics).then_some(id))
+            .collect::<Vec<_>>();
+        let total = ids.len();
+        let mut page_rows = if offset < total {
+            rows.filter(gist::Column::Id.is_in(ids.into_iter().skip(offset).take(PAGE_SIZE)))
+                .all(&app.db)
+                .await?
+        } else {
+            Vec::new()
+        };
+        page_rows.retain(|row| topic_matches(&row.topics));
+        let result = summaries(app, headers, user.as_ref(), page_rows).await?;
+        return Ok(Json(
+            json!({"gists": result, "total": total, "search_mode": search::Status::Keyword}),
+        ));
+    }
     let eligible = rows
         .all(&app.db)
         .await?
         .into_iter()
         .filter(|row| topic_matches(&row.topics))
         .collect::<Vec<_>>();
-    let mut source = Vec::new();
-    let mut locations = Default::default();
-    let mut status = search::Status::Keyword;
-    let filtered = if search_query.is_empty() {
-        eligible
-    } else {
-        source = eligible.iter().map(search::Source::from).collect();
-        let (mode, mut ranks) = app
-            .search
-            .rank(app, search_account.as_deref(), &eligible, &search_query)
-            .await;
-        status = mode;
-        let index = app.search.clone();
-        let query = search_query.clone();
-        let filtered = tokio::task::spawn_blocking(move || {
-            if matches!(mode, search::Status::Hybrid) {
-                let literal = index.literal_ids(search_account.as_deref(), &eligible, &query);
-                let scores = ranks.order(literal);
-                let mut filtered = eligible
-                    .into_iter()
-                    .filter(|row| scores.contains_key(&row.id))
-                    .collect::<Vec<_>>();
-                if by_relevance {
-                    filtered.sort_by(|left, right| scores[&right.id].total_cmp(&scores[&left.id]));
-                }
-                (filtered, std::mem::take(&mut ranks.locations))
-            } else {
-                (
-                    index.filter(search_account.as_deref(), eligible, &query),
-                    Default::default(),
-                )
+    let mut source = eligible
+        .iter()
+        .map(search::Source::from)
+        .collect::<Vec<_>>();
+    let (mode, mut ranks) = app
+        .search
+        .rank(app, search_account.as_deref(), &eligible, &search_query)
+        .await;
+    let query = search_query.clone();
+    let (filtered, mut locations) = tokio::task::spawn_blocking(move || {
+        if matches!(mode, search::Status::Hybrid) {
+            let literal = eligible
+                .iter()
+                .filter(|row| query.matches(row))
+                .map(|row| row.id.clone())
+                .collect();
+            let scores = ranks.order(literal);
+            let mut filtered = eligible
+                .into_iter()
+                .filter(|row| scores.contains_key(&row.id))
+                .collect::<Vec<_>>();
+            if by_relevance {
+                filtered.sort_by(|left, right| scores[&right.id].total_cmp(&scores[&left.id]));
             }
-        })
-        .await?;
-        locations = filtered.1;
-        filtered.0
-    };
+            (filtered, std::mem::take(&mut ranks.locations))
+        } else {
+            (
+                eligible
+                    .into_iter()
+                    .filter(|row| query.matches(row))
+                    .collect(),
+                Default::default(),
+            )
+        }
+    })
+    .await?;
     let total = filtered.len();
-    let mut result = Vec::with_capacity(PAGE_SIZE.min(total));
-    for row in filtered
+    let page_rows = filtered
         .into_iter()
-        .skip((page as usize).saturating_mul(PAGE_SIZE))
+        .skip(offset)
         .take(PAGE_SIZE)
-    {
+        .collect::<Vec<_>>();
+    let mut batch = SummaryBatch::load(app, headers, user.as_ref(), &page_rows).await?;
+    let mut result = Vec::with_capacity(page_rows.len());
+    for row in page_rows {
         let ranked_locations = locations.remove(&row.id);
-        let matches = if search_query.is_empty() {
-            Vec::new()
-        } else if let Some(matches) = ranked_locations.as_ref()
+        let matches = if let Some(matches) = ranked_locations.as_ref()
             && !search_query.matches(&row)
         {
             matches.clone()
+        } else if let Some(exact) = search_query.projected_locations(&row) {
+            if exact.is_empty() {
+                ranked_locations.unwrap_or_default()
+            } else {
+                exact
+            }
         } else {
             let id = row.id.clone();
             let revision = row.revision.clone().ok_or_else(Error::missing)?;
@@ -780,46 +726,42 @@ async fn select(app: &App, headers: &HeaderMap, query: ListQuery) -> Result<Json
                 }
             }
         };
-        let mut item = summary(app, headers, user.as_ref(), row).await?;
+        let mut item = batch.summary(row)?;
         item.matches = matches;
         result.push(item);
     }
-    if !search_query.is_empty() {
-        let current_viewer = discovery::viewer(app, headers).await?;
-        if current_viewer.as_ref().map(|viewer| &viewer.id)
-            != user.as_ref().map(|viewer| &viewer.id)
-        {
-            return Err(Error::unauthenticated());
-        }
-        let mut current = access
-            .filter(query_visible())
-            .select_only()
-            .columns([
-                gist::Column::Id,
-                gist::Column::OwnerId,
-                gist::Column::UpdatedAt,
-                gist::Column::Revision,
-                gist::Column::Visibility,
-                gist::Column::Archived,
-                gist::Column::ExpiresAt,
-                gist::Column::Topics,
-            ])
-            .into_model::<search::Source>()
-            .all(&app.db)
-            .await?
-            .into_iter()
-            .filter(|row| topic_matches(&row.topics))
-            .collect::<Vec<_>>();
-        source.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-        current.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-        if current != source {
-            return Ok(Json(
-                json!({"gists": [], "total": 0, "search_mode": search::Status::Refreshing}),
-            ));
-        }
+    let current_viewer = discovery::viewer(app, headers).await?;
+    if current_viewer.as_ref().map(|viewer| &viewer.id) != user.as_ref().map(|viewer| &viewer.id) {
+        return Err(Error::unauthenticated());
+    }
+    let mut current = access
+        .filter(query_visible())
+        .select_only()
+        .columns([
+            gist::Column::Id,
+            gist::Column::OwnerId,
+            gist::Column::UpdatedAt,
+            gist::Column::Revision,
+            gist::Column::Visibility,
+            gist::Column::Archived,
+            gist::Column::ExpiresAt,
+            gist::Column::Topics,
+        ])
+        .into_model::<search::Source>()
+        .all(&app.db)
+        .await?
+        .into_iter()
+        .filter(|row| topic_matches(&row.topics))
+        .collect::<Vec<_>>();
+    source.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    current.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    if current != source {
+        return Ok(Json(
+            json!({"gists": [], "total": 0, "search_mode": search::Status::Refreshing}),
+        ));
     }
     Ok(Json(
-        json!({"gists": result, "total": total, "search_mode": status}),
+        json!({"gists": result, "total": total, "search_mode": mode}),
     ))
 }
 
@@ -1608,11 +1550,7 @@ async fn forks(
         .filter(public_listing())
         .all(&app.db)
         .await?;
-    let mut response = Vec::with_capacity(rows.len());
-    for row in rows {
-        response.push(summary(&app, &headers, user.as_ref(), row).await?);
-    }
-    Ok(Json(response))
+    Ok(Json(summaries(&app, &headers, user.as_ref(), rows).await?))
 }
 
 #[derive(Deserialize)]
@@ -1892,11 +1830,7 @@ async fn admin_gists(State(app): State<App>, headers: HeaderMap) -> Result<Json<
         .order_by_desc(gist::Column::UpdatedAt)
         .all(&app.db)
         .await?;
-    let mut result = Vec::with_capacity(rows.len());
-    for row in rows {
-        result.push(summary(&app, &headers, Some(&user), row).await?);
-    }
-    Ok(Json(result))
+    Ok(Json(summaries(&app, &headers, Some(&user), rows).await?))
 }
 
 async fn admin_reconcile(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {

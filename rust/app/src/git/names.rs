@@ -64,6 +64,24 @@ pub(super) async fn canonical<C: ConnectionTrait>(
         .map(|alias| alias.git_name))
 }
 
+pub(crate) async fn canonical_names(
+    db: &DatabaseConnection,
+    ids: &[&str],
+) -> Result<Vec<(String, String, String)>, DbErr> {
+    alias::Entity::find()
+        .filter(alias::Column::GistId.is_in(ids.iter().copied()))
+        .filter(alias::Column::Canonical.eq(true))
+        .select_only()
+        .columns([
+            alias::Column::GistId,
+            alias::Column::OwnerId,
+            alias::Column::GitName,
+        ])
+        .into_tuple()
+        .all(db)
+        .await
+}
+
 /// Claims an alias and updates the canonical marker within the caller's transaction.
 /// Aliases owned by another gist and existing stable-ID URLs are reserved.
 pub(super) async fn claim<C: ConnectionTrait>(

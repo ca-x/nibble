@@ -9,35 +9,20 @@ pub(crate) use embedding::{
 };
 pub(super) use semantic::Status;
 
-use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
-use hawdb_search::{SearchDocument, SearchIndex, SearchMode};
 use sea_orm::FromQueryResult;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::db::gist;
 
-// Larger result sets still use the authoritative SQL projection. This only bounds the cache.
-const MAX_INDEX_ROWS: usize = 512;
-const MAX_INDEX_BYTES: usize = 256 * 1024;
 const MAX_LOCATIONS: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct Search {
-    public: Mutex<Option<Projection>>,
-    account: Mutex<Option<Projection>>,
     // Swapped as a whole on reconfiguration so projections never mix models.
     semantic: std::sync::RwLock<Option<Arc<semantic::Semantic>>>,
-}
-
-struct Projection {
-    account: Option<String>,
-    source: [u8; 32],
-    index: SearchIndex,
 }
 
 #[derive(Clone)]
@@ -141,78 +126,6 @@ impl Search {
             (Status::Keyword, semantic::Ranks::default())
         }
     }
-
-    pub(super) fn filter(
-        &self,
-        account: Option<&str>,
-        rows: Vec<gist::Model>,
-        query: &Query,
-    ) -> Vec<gist::Model> {
-        let candidates = self.candidates(account, &rows, query);
-        rows.into_iter()
-            .filter(|row| candidates.as_ref().is_none_or(|ids| ids.contains(&row.id)))
-            .filter(|row| query.matches(row))
-            .collect()
-    }
-
-    pub(super) fn literal_ids(
-        &self,
-        account: Option<&str>,
-        rows: &[gist::Model],
-        query: &Query,
-    ) -> Vec<String> {
-        let candidates = self.candidates(account, rows, query);
-        rows.iter()
-            .filter(|row| candidates.as_ref().is_none_or(|ids| ids.contains(&row.id)))
-            .filter(|row| query.matches(row))
-            .map(|row| row.id.clone())
-            .collect()
-    }
-
-    fn candidates(
-        &self,
-        account: Option<&str>,
-        rows: &[gist::Model],
-        query: &Query,
-    ) -> Option<HashSet<String>> {
-        // One mandatory trigram gives a complete candidate set even for symbol-heavy code.
-        // Literal verification checks the entire query, including terms shorter than three chars.
-        let token = query.terms.iter().find_map(|term| trigrams(term).next())?;
-        if rows.is_empty() {
-            return Some(HashSet::new());
-        }
-        if rows.len() > MAX_INDEX_ROWS
-            || rows.iter().map(document_bytes).sum::<usize>() > MAX_INDEX_BYTES
-        {
-            return None;
-        }
-        let source = fingerprint(rows);
-        let slot = if account.is_some() {
-            &self.account
-        } else {
-            &self.public
-        };
-        let mut cached = slot.lock().ok()?;
-        if !cached.as_ref().is_some_and(|projection| {
-            projection.account.as_deref() == account && projection.source == source
-        }) {
-            let index = build(rows).ok()?;
-            *cached = Some(Projection {
-                account: account.map(str::to_owned),
-                source,
-                index,
-            });
-        }
-        let report = cached
-            .as_ref()?
-            .index
-            .search_with_report(&token, None, SearchMode::Text, rows.len())
-            .ok()?;
-        if report.truncated || report.total_hits != report.hits.len() {
-            return None;
-        }
-        Some(report.hits.into_iter().map(|hit| hit.id).collect())
-    }
 }
 
 impl Query {
@@ -247,6 +160,30 @@ impl Query {
         files: &BTreeMap<String, String>,
         binary: &[String],
     ) -> Vec<Match> {
+        self.locations_in(
+            files
+                .iter()
+                .map(|(name, text)| (name.as_str(), text.as_str()))
+                .chain(binary.iter().map(|name| (name.as_str(), ""))),
+        )
+    }
+
+    // projection() writes name + LF + contents + LF. A UTF-8 boundary can
+    // leave up to three bytes unused even when contents were truncated.
+    pub(super) fn projected_locations(&self, row: &gist::Model) -> Option<Vec<Match>> {
+        if row.file_count != 1 || row.search_text.len() + 4 >= super::SEARCH_BYTES {
+            return None;
+        }
+        let name = row.preview_filename.as_str();
+        let content = row
+            .search_text
+            .strip_prefix(name)?
+            .strip_prefix('\n')?
+            .strip_suffix('\n')?;
+        Some(self.locations_in([(name, content)]))
+    }
+
+    fn locations_in<'a>(&self, files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Match> {
         let mut matches = Vec::new();
         let mut additional = Vec::new();
         for (filename, content) in files {
@@ -254,7 +191,7 @@ impl Query {
                 let lowered = source.to_lowercase();
                 let offset = self.first_match(&lowered)?;
                 Some(Match {
-                    filename: filename.clone(),
+                    filename: filename.to_owned(),
                     line: Some(line + 1),
                     end_line: None,
                     preview: preview(source, lowered[..offset].chars().count()),
@@ -265,7 +202,7 @@ impl Query {
                 additional.extend(locations.take(MAX_LOCATIONS - additional.len()));
             } else if self.first_match(&filename.to_lowercase()).is_some() {
                 matches.push(Match {
-                    filename: filename.clone(),
+                    filename: filename.to_owned(),
                     line: None,
                     end_line: None,
                     preview: String::new(),
@@ -275,18 +212,6 @@ impl Query {
                 return matches;
             }
         }
-        matches.extend(
-            binary
-                .iter()
-                .filter(|name| self.first_match(&name.to_lowercase()).is_some())
-                .take(MAX_LOCATIONS - matches.len())
-                .map(|filename| Match {
-                    filename: filename.clone(),
-                    line: None,
-                    end_line: None,
-                    preview: String::new(),
-                }),
-        );
         matches.extend(additional.into_iter().take(MAX_LOCATIONS - matches.len()));
         matches
     }
@@ -294,10 +219,6 @@ impl Query {
 
 fn fields(row: &gist::Model) -> [&str; 3] {
     [&row.title, &row.description, &row.search_text]
-}
-
-fn document_bytes(row: &gist::Model) -> usize {
-    fields(row).iter().map(|field| field.len()).sum()
 }
 
 fn fingerprint<'a>(rows: impl IntoIterator<Item = &'a gist::Model>) -> [u8; 32] {
@@ -323,42 +244,6 @@ fn fingerprint<'a>(rows: impl IntoIterator<Item = &'a gist::Model>) -> [u8; 32] 
         }
     }
     hash.finalize().into()
-}
-
-fn build(rows: &[gist::Model]) -> anyhow::Result<SearchIndex> {
-    let mut index = SearchIndex::in_memory();
-    for row in rows {
-        let mut grams = BTreeSet::new();
-        for field in fields(row) {
-            grams.extend(trigrams(&field.to_lowercase()));
-        }
-        index.upsert(SearchDocument {
-            id: row.id.clone(),
-            title: String::new(),
-            content: grams.into_iter().collect::<Vec<_>>().join(" "),
-            embedding: None,
-            metadata: BTreeMap::new(),
-        })?;
-    }
-    Ok(index)
-}
-
-fn trigrams(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.chars()
-        .zip(text.chars().skip(1))
-        .zip(text.chars().skip(2))
-        .map(|((a, b), c)| {
-            let mut token = String::with_capacity(19);
-            // Use a fixed-width alphabetic encoding. The analyzer splits numeric runs.
-            token.push('x');
-            for character in [a, b, c] {
-                let codepoint = u32::from(character);
-                for digit in (0..6).rev() {
-                    token.push((b'a' + ((codepoint >> (digit * 4)) & 0xf) as u8) as char);
-                }
-            }
-            token
-        })
 }
 
 fn preview(source: &str, offset: usize) -> String {
@@ -401,39 +286,38 @@ mod tests {
     }
 
     #[test]
-    fn hawdb_preserves_literal_recall_and_does_not_reuse_another_corpus() {
-        let search = Search::default();
-        let rows = vec![
-            document("one", "片段代码\nMONkey contains C++"),
-            document("two", "Unrelated"),
-        ];
-        for term in ["mon", "片段代", "C++"] {
+    fn literal_search_verifies_all_terms_against_the_current_corpus() {
+        let row = document("one", "片段代码\nMONkey contains C++");
+        for term in ["mon", "片段代", "C++", "MON ++", "++"] {
             let query = Query::new(term);
-            assert_eq!(
-                search.candidates(None, &rows, &query),
-                Some(HashSet::from(["one".into()])),
-                "unexpected candidates for {term:?}"
-            );
+            assert!(query.matches(&row), "{term}");
+            assert!(!query.matches(&document("two", "September")));
         }
-        let query = Query::new("MON ++");
-        assert_eq!(search.filter(None, rows.clone(), &query)[0].id, "one");
-        let query = Query::new("++");
-        assert!(search.candidates(None, &rows, &query).is_none());
-        assert_eq!(search.filter(None, rows.clone(), &query)[0].id, "one");
+        assert!(!Query::new("MON missing").matches(&row));
+    }
 
-        let query = Query::new("mon");
-        assert!(
-            search
-                .filter(Some("first owner"), rows, &query)
-                .iter()
-                .any(|row| row.id == "one")
-        );
-        let replacement = vec![document("three", "September")];
-        assert!(
-            search
-                .filter(Some("second owner"), replacement.clone(), &query)
-                .is_empty()
-        );
-        assert!(search.filter(None, replacement, &query).is_empty());
+    #[test]
+    fn complete_projection_matches_git_including_filename_only_hits() {
+        let query = Query::new("config");
+        for content in ["", "\r\nCONFIG\r\n\r\n", "配置 config\nconfig\n", "config"] {
+            let mut row = document("one", &format!("config.rs\n{content}\n"));
+            row.preview_filename = "config.rs".into();
+            let files = BTreeMap::from([("config.rs".into(), content.into())]);
+            let matches = query.projected_locations(&row).unwrap();
+            assert_eq!(matches, query.locations(&files, &[]));
+            if content.is_empty() {
+                assert_eq!(
+                    matches,
+                    query.locations(&BTreeMap::new(), &["config.rs".into()])
+                );
+            }
+            row.file_count = 2;
+            assert!(query.projected_locations(&row).is_none());
+        }
+        let mut row = document("one", "a\nconfig");
+        row.preview_filename = "a".into();
+        assert!(query.projected_locations(&row).is_none());
+        row.search_text = format!("a\n{}\n", "x".repeat(super::super::SEARCH_BYTES - 6));
+        assert!(query.projected_locations(&row).is_none());
     }
 }

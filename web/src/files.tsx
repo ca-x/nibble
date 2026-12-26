@@ -1,8 +1,8 @@
 import { Button, LinkButton } from '@cloudflare/kumo/components/button'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { BookOpen, Braces, Copy, Download, File, FileCode2, FileText, Table2, Workflow } from 'lucide-react'
 import { rawUrl } from './api'
-import { CodeBlock } from './code-block'
+import { CodeBlock, PlainLines } from './code-block'
 import type { MarkdownTasks } from './markdown'
 import Mermaid from './mermaid'
 import { usePreferences } from './preferences'
@@ -102,7 +102,19 @@ function parseRows(source: string, separator: string) {
   return rows
 }
 
-function FileCode({ content, filename, targetLine }: { content: string; filename: string; targetLine?: number }) {
+function LineNumbers({ content, targetLine }: { content: string; targetLine?: number }) {
+  const numbers = useMemo(() => {
+    let text = '1'
+    let line = 1
+    for (let i = content.indexOf('\n'); i >= 0 && i < content.length - 1; i = content.indexOf('\n', i + 1)) {
+      text += `\n${++line}`
+    }
+    return text
+  }, [content])
+  return <div className="line-numbers" aria-hidden="true"><PlainLines text={numbers} targetLine={targetLine} /></div>
+}
+
+export function FileCode({ content, filename, targetLine, plain }: { content: string; filename: string; targetLine?: number; plain?: boolean }) {
   const { prefs, t } = usePreferences()
   const scroll = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -112,10 +124,9 @@ function FileCode({ content, filename, targetLine }: { content: string; filename
     scroll.current.focus({ preventScroll: true })
   }, [targetLine])
   if (!content) return <p className="file-empty">{t('emptyFile')}</p>
-  const syntax = filenameLanguage(filename)?.syntax
-  const lines = (content.endsWith('\n') ? content.slice(0, -1) : content).split('\n')
+  const syntax = plain ? undefined : filenameLanguage(filename)?.syntax
   return <div ref={scroll} className="code-scroll" role="group" tabIndex={0} aria-label={targetLine ? `${filename}:${targetLine}` : filename} style={{ tabSize: prefs.indent === '2' ? 2 : 4 }}>
-    {(prefs.lineNumbers || targetLine) && <div className="line-numbers" aria-hidden="true">{lines.map((_, index) => <span key={index} className={index + 1 === targetLine ? 'search-target-line' : undefined}>{index + 1}</span>)}</div>}
+    {(prefs.lineNumbers || targetLine) && <LineNumbers content={content} targetLine={targetLine} />}
     <CodeBlock className="code-content" code={content} language={syntax} targetLine={targetLine} gpu />
   </div>
 }

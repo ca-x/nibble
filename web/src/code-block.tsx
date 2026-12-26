@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react'
+import { lazy, memo, Suspense } from 'react'
 import type { ReactElement } from 'react'
 import { GpuHighlight } from './gpu-highlight'
 
@@ -56,6 +56,43 @@ function supportedLanguage(hint: string): CodeLanguage | undefined {
   return aliases.get(hint)
 }
 
+// Preserve the exact text and avoid splitting large files into one string per line.
+function markLine(text: string, line?: number) {
+  if (!line) return text
+  let start = 0
+  for (let current = 1; current < line; current++) {
+    start = text.indexOf('\n', start) + 1
+    if (!start) return text
+  }
+  const next = text.indexOf('\n', start)
+  const end = next < 0 ? text.length : next
+  return <>{text.slice(0, start)}<span className="search-target-line">{text.slice(start, end)}</span>{text.slice(end)}</>
+}
+
+// Keep browser find, selection and deep links native. Off-screen blocks reserve
+// their exact line height without laying out the entire document up front.
+export const PlainLines = memo(function PlainLines({ text, targetLine }: { text: string; targetLine?: number }) {
+  const blocks = []
+  let start = 0
+  let first = 1
+  while (start < text.length) {
+    let end = start
+    let count = 0
+    while (count < 512 && end < text.length) {
+      const lf = text.indexOf('\n', end)
+      end = lf < 0 ? text.length : lf + 1
+      count++
+    }
+    if (!start && end === text.length) return markLine(text, targetLine)
+    const target = targetLine && targetLine >= first && targetLine < first + count ? targetLine - first + 1 : undefined
+    blocks.push(<span className={target ? 'line-block targeted' : 'line-block'} key={first}
+      style={{ containIntrinsicBlockSize: `auto ${count}lh` }}>{markLine(text.slice(start, end), target)}</span>)
+    first += count
+    start = end
+  }
+  return blocks
+})
+
 export function CodeBlock({ code, language, className, scrollLabel, targetLine, gpu }: {
   code: string
   language?: string
@@ -65,12 +102,7 @@ export function CodeBlock({ code, language, className, scrollLabel, targetLine, 
   gpu?: boolean
 }) {
   const access = scrollLabel ? { role: 'region', tabIndex: 0, 'aria-label': scrollLabel } : {}
-  const lines = targetLine ? code.split('\n') : undefined
-  const source = targetLine && lines && targetLine <= lines.length ? <>
-    {targetLine > 1 && lines.slice(0, targetLine - 1).join('\n') + '\n'}
-    <span className="search-target-line">{lines[targetLine - 1]}</span>
-    {targetLine < lines.length && '\n' + lines.slice(targetLine).join('\n')}
-  </> : code
+  const source = className === 'code-content' ? <PlainLines text={code} targetLine={targetLine} /> : markLine(code, targetLine)
   const fallback = <pre className={className} {...access}><code>{source}</code></pre>
   const hint = language?.trim().toLowerCase() ?? ''
   const syntax = supportedLanguage(hint)

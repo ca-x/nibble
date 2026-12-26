@@ -2,6 +2,7 @@
 mod init_http;
 #[path = "git/names.rs"]
 mod names;
+pub(crate) use names::canonical_names;
 #[path = "git/revision_http.rs"]
 mod revision_http;
 #[path = "git/web_alias.rs"]

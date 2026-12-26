@@ -12,25 +12,27 @@ Nibble 是自托管的 Git 代码片段库。可以在浏览器或 Git 客户端
 
 历史面板可以打开指定 Git 提交并下载该版本的二进制文件。包含二进制文件的片段可以克隆到本地，通过 Git 编辑。
 
+桌面端悬停或按 ↑、↓ 预览片段，按 Enter 打开。按 Ctrl+K（Mac 上为 ⌘K）在当前筛选范围内搜索。只有预览包含完整文件时才显示复制按钮。
+
 <p>
-  <img src="docs/screenshots/desktop-library.png" alt="桌面端片段库" width="720">
-  <img src="docs/screenshots/mobile-library.png" alt="移动端片段库" width="216">
+  <img src="docs/screenshots/desktop-library-v0.3.12.png" alt="桌面端片段库" width="720">
+  <img src="docs/screenshots/mobile-library-v0.3.12.png" alt="移动端片段库" width="216">
 </p>
 
 [桌面编辑器](docs/screenshots/desktop-editor.png) · [桌面端设置](docs/screenshots/desktop-settings.png) · [移动端片段](docs/screenshots/mobile-gist.png) · [移动端设置](docs/screenshots/mobile-settings.png)
 
-以上截图来自 `v0.1.0`。
+上方片段库截图来自 `v0.3.12`，其余链接保留 `v0.1.0` 的截图。
 
 ## 用 Docker 运行
 
-从 GitHub Container Registry 拉取并运行 `v0.3.11` 镜像。
+从 GitHub Container Registry 拉取并运行 `v0.3.12` 镜像。
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.3.11
+  ghcr.io/ca-x/nibble:v0.3.12
 ```
 
 打开 `http://localhost:6157`。第一个本地账号会成为管理员。只需要 Git HTTP 时，可以移除 `2222` 端口映射，并设置 `OG_SSH_GIT_ENABLED=disabled`。`latest` 跟随最新的 GitHub 稳定发行版。

@@ -12,25 +12,27 @@ Settings offers English and Simplified Chinese, plus system, light, and dark app
 
 The history viewer opens a specific Git commit and offers downloads for its binary files. Clone mixed text and binary snippets to edit their files with Git.
 
+On desktop, hover over a snippet or press ↑ and ↓ to preview it, then press Enter to open it. Use Ctrl+K (⌘K on Mac) to search within the current filters. Only complete file previews offer a Copy button.
+
 <p>
-  <img src="docs/screenshots/desktop-library.png" alt="Snippet library on desktop" width="720">
-  <img src="docs/screenshots/mobile-library.png" alt="Snippet library on mobile" width="216">
+  <img src="docs/screenshots/desktop-library-v0.3.12.png" alt="Snippet library on desktop" width="720">
+  <img src="docs/screenshots/mobile-library-v0.3.12.png" alt="Snippet library on mobile" width="216">
 </p>
 
 [Desktop editor](docs/screenshots/desktop-editor.png) · [Desktop settings](docs/screenshots/desktop-settings.png) · [Mobile snippet](docs/screenshots/mobile-gist.png) · [Mobile settings](docs/screenshots/mobile-settings.png)
 
-The screenshots show `v0.1.0`.
+The library screenshots show `v0.3.12`. The linked screenshots are from `v0.1.0`.
 
 ## Run with Docker
 
-Run the `v0.3.11` image from GitHub Container Registry.
+Run the `v0.3.12` image from GitHub Container Registry.
 
 ```sh
 docker run -d --name nibble \
   --restart unless-stopped \
   -p 6157:6157 -p 2222:2222 \
   -v "$HOME/.nibble:/opengist" \
-  ghcr.io/ca-x/nibble:v0.3.11
+  ghcr.io/ca-x/nibble:v0.3.12
 ```
 
 Open `http://localhost:6157`. The first local account becomes the administrator. Remove the `2222` port mapping and set `OG_SSH_GIT_ENABLED=disabled` if you only use Git over HTTP. The `latest` tag tracks the latest stable GitHub release.

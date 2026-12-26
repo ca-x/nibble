@@ -712,6 +712,101 @@ async fn schema_seven_keeps_existing_pull_preferences() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn list_batches_keep_counts_names_and_viewer_state_separate() -> anyhow::Result<()> {
+    let (_root, app) = fixture().await?;
+    let router = router(app.clone());
+    let alice = register(&router, "alice").await?;
+    let bob = register(&router, "bob").await?;
+    let created = request(
+        &router,
+        "POST",
+        "/api/gists",
+        Some(&alice),
+        Some(gist("public", "Original", "fn main() {}")),
+    )
+    .await?
+    .json()?;
+    let id = created["id"].as_str().unwrap();
+    let original = db::gist::Entity::find_by_id(id)
+        .one(&app.db)
+        .await?
+        .unwrap();
+    db::github_link::ActiveModel {
+        account_id: Set(original.owner_id),
+        github_user_id: Set("12".into()),
+        github_id: Set("external".into()),
+        gist_id: Set(id.to_owned()),
+        local_digest: Set(String::new()),
+        remote_digest: Set(String::new()),
+    }
+    .insert(&app.db)
+    .await?;
+    request(
+        &router,
+        "PUT",
+        &format!("/api/gists/{id}/star"),
+        Some(&bob),
+        None,
+    )
+    .await?
+    .check(StatusCode::OK);
+    let fork = request(
+        &router,
+        "POST",
+        &format!("/api/gists/{id}/forks"),
+        Some(&bob),
+        None,
+    )
+    .await?
+    .json()?;
+    let copy_id = fork["id"].as_str().unwrap();
+    for (viewer, starred, github) in [
+        (Some(alice.as_str()), false, json!("external")),
+        (Some(bob.as_str()), true, Value::Null),
+        (None, false, Value::Null),
+    ] {
+        let list = request(
+            &router,
+            "GET",
+            "/api/gists?scope=public&topic=rust",
+            viewer,
+            None,
+        )
+        .await?
+        .json()?;
+        assert_eq!(list["total"], 2);
+        let items = list["gists"].as_array().unwrap();
+        let source = items.iter().find(|g| g["id"] == id).unwrap();
+        let copy = items.iter().find(|g| g["id"] == copy_id).unwrap();
+        assert_eq!(source["owner"], "alice");
+        assert_eq!(source["clone_url"], created["clone_url"]);
+        assert_eq!(source["stars"], 1);
+        assert_eq!(source["forks"], 1);
+        assert_eq!(source["starred"], starred);
+        assert_eq!(source["github_id"], github);
+        assert_eq!(copy["owner"], "bob");
+        assert_eq!(copy["clone_url"], fork["clone_url"]);
+        assert_eq!(copy["stars"], 0);
+        assert_eq!(copy["forks"], 0);
+        assert_eq!(copy["starred"], false);
+        assert_eq!(copy["github_id"], Value::Null);
+    }
+    let mut hidden: db::gist::ActiveModel = db::gist::Entity::find_by_id(copy_id)
+        .one(&app.db)
+        .await?
+        .unwrap()
+        .into();
+    hidden.visibility = Set("private".into());
+    hidden.update(&app.db).await?;
+    let public = request(&router, "GET", "/api/gists?scope=public", None, None)
+        .await?
+        .json()?;
+    assert_eq!(public["total"], 1);
+    assert_eq!(public["gists"][0]["forks"], 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn visibility_and_history_match_git_storage() -> anyhow::Result<()> {
     let (_root, app) = fixture().await?;
     let router = router(app);
